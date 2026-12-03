@@ -1,0 +1,19 @@
+{
+  "name": "cn-relay",
+  "private": true,
+  "type": "module",
+  "description": "Dumb-pipe WebSocket relay between a dashboard and a phone",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "ws": "8.22.0"
+  },
+  "devDependencies": {
+    "vitest": "5.0.1"
+  }
+}
