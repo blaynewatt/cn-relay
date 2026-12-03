@@ -82,8 +82,13 @@ Create a **Web Service** from this repository:
 | Start Command  | `node server.mjs` |
 | Health Check   | `/`               |
 
-Render's docs do not say how many proxies append `X-Forwarded-For`, so measure
-`RELAY_TRUSTED_HOPS` with `RELAY_LOG_HEADERS=1`, then turn it off:
+**Measured on Render, 2026-12-03: `RELAY_TRUSTED_HOPS=1`.** Render's edge (Cloudflare) replaces
+`X-Forwarded-For` with the one client IP rather than appending to it: a plain upgrade and one
+forging `X-Forwarded-For: 203.0.113.9` both arrived as a single entry, the client's real IP (equal
+to `cf-connecting-ip`), with the socket address `::1`. A forged header therefore cannot pick the IP.
+
+Render's docs do not say how many proxies append `X-Forwarded-For`, so on another host, or if
+Render changes, measure `RELAY_TRUSTED_HOPS` with `RELAY_LOG_HEADERS=1`, then turn it off:
 
 1. Deploy with `RELAY_LOG_HEADERS=1` and `RELAY_TRUSTED_HOPS` unset.
 2. Connect once plainly, e.g. `npx wscat -c wss://<service>.onrender.com/`.
