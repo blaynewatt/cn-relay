@@ -179,11 +179,19 @@ export function createRelay({
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const port = Number(process.env.PORT ?? 8080);
   const tuned = (name) => (process.env[name] ? Number(process.env[name]) : undefined);
-  createRelay({
+  const settings = {
     maxPerIp: tuned('RELAY_MAX_PER_IP'),
     maxRooms: tuned('RELAY_MAX_ROOMS'),
     maxBuffered: tuned('RELAY_MAX_BUFFERED'),
     trustedHops: tuned('RELAY_TRUSTED_HOPS'),
     logHeaders: tuned('RELAY_LOG_HEADERS') === 1,
-  }).server.listen(port, () => console.log(`relay listening on ${port}`));
+  };
+  // Names the settings it read, so a missing or misspelt variable shows at start-up.
+  const shown = Object.entries(settings)
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => `${key}=${value}`)
+    .join(' ');
+  createRelay(settings).server.listen(port, () =>
+    console.log(`relay listening on ${port} (${shown})`),
+  );
 }
