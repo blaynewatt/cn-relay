@@ -26,21 +26,33 @@ The same pipe also pairs a Constellation task server with one remote System. Con
 `wss://<host>/cluster` (any query is ignored) and send the same join with `"role":"server"` or
 `"role":"system"`. The path picks the namespace before the join is read:
 
-| Namespace | Upgrade path            | Roles                | Per-IP cap                     |
-| --------- | ----------------------- | -------------------- | ------------------------------ |
-| phone     | anything but `/cluster` | `dashboard`, `phone` | `RELAY_MAX_PER_IP` (16)        |
-| cluster   | `/cluster`              | `server`, `system`   | `RELAY_MAX_CLUSTER_PER_IP` (8) |
+| Namespace  | Upgrade path                              | Roles                | Per-IP cap                        |
+| ---------- | ----------------------------------------- | -------------------- | --------------------------------- |
+| phone      | anything but `/cluster` and `/federation` | `dashboard`, `phone` | `RELAY_MAX_PER_IP` (16)           |
+| cluster    | `/cluster`                                | `server`, `system`   | `RELAY_MAX_CLUSTER_PER_IP` (8)    |
+| federation | `/federation`                             | `inviter`, `joiner`  | `RELAY_MAX_FEDERATION_PER_IP` (4) |
 
-Each namespace keeps its own rooms and per-IP count, so the same room name in both is two rooms,
-and a role joined on the other namespace's path closes `1008`. The room cap counts both together.
-Every rule above and below applies to both; cluster log lines end ` ns=cluster`.
+Each namespace keeps its own rooms and per-IP count, so the same room name in each is a separate
+room, and a role joined on another namespace's path closes `1008`. The room cap counts all three
+together. Every rule above and below applies to each; cluster log lines end ` ns=cluster`,
+federation ones ` ns=federation`.
+
+### Federation namespace
+
+The same pipe also links two separate clusters' task servers, so they can exchange federation
+messages when neither can open an inbound listener. Connect to `wss://<host>/federation` (any query
+is ignored) and send the same join with `"role":"inviter"` (the cluster that made the invite) or
+`"role":"joiner"` (the one that pasted it). The room comes from the invite. The relay forwards the
+two ends' frames as opaque bytes like any other room: pairing, keys and the contact token are
+checked end to end by the task servers, never here, so a socket that knows the room reaches the
+other end but cannot pass its handshake.
 
 Refused:
 
 | What                                    | How                                |
 | --------------------------------------- | ---------------------------------- |
 | First frame not a valid join, or binary | close `1008`                       |
-| A role from the other namespace         | close `1008`                       |
+| A role from another namespace           | close `1008`                       |
 | No join within 10 seconds               | close `1008`                       |
 | A frame over 65,535 bytes               | close `1009`                       |
 | A new room past the room cap            | close `1013`                       |
@@ -56,15 +68,16 @@ restarting the relay forgets every room, and both ends simply reconnect.
 
 ## Tuning
 
-| Variable                   | Default   | Meaning                                                  |
-| -------------------------- | --------- | -------------------------------------------------------- |
-| `PORT`                     | `8080`    | Port to listen on                                        |
-| `RELAY_MAX_PER_IP`         | `16`      | Open phone-path sockets per client IP                    |
-| `RELAY_MAX_CLUSTER_PER_IP` | `8`       | Open `/cluster` sockets per client IP                    |
-| `RELAY_MAX_ROOMS`          | `10000`   | Rooms held at once, both namespaces                      |
-| `RELAY_MAX_BUFFERED`       | `1048576` | Unsent bytes to one peer before it is closed             |
-| `RELAY_TRUSTED_HOPS`       | `0`       | Proxies in front that append `X-Forwarded-For`           |
-| `RELAY_LOG_HEADERS`        | unset     | `1` logs each upgrade's forwarding headers and chosen IP |
+| Variable                      | Default   | Meaning                                                  |
+| ----------------------------- | --------- | -------------------------------------------------------- |
+| `PORT`                        | `8080`    | Port to listen on                                        |
+| `RELAY_MAX_PER_IP`            | `16`      | Open phone-path sockets per client IP                    |
+| `RELAY_MAX_CLUSTER_PER_IP`    | `8`       | Open `/cluster` sockets per client IP                    |
+| `RELAY_MAX_FEDERATION_PER_IP` | `4`       | Open `/federation` sockets per client IP                 |
+| `RELAY_MAX_ROOMS`             | `10000`   | Rooms held at once, all three namespaces                 |
+| `RELAY_MAX_BUFFERED`          | `1048576` | Unsent bytes to one peer before it is closed             |
+| `RELAY_TRUSTED_HOPS`          | `0`       | Proxies in front that append `X-Forwarded-For`           |
+| `RELAY_LOG_HEADERS`           | unset     | `1` logs each upgrade's forwarding headers and chosen IP |
 
 A client writes whatever `X-Forwarded-For` it likes, so only the entries trusted proxies append, at
 the right of the list, count. With `RELAY_TRUSTED_HOPS=0` the header is ignored and the client IP

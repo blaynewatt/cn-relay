@@ -4,7 +4,8 @@
 // one socket of each role, and every later frame one sends goes to the other unchanged. Frames are
 // sealed end to end, so the relay never decrypts, parses or logs them. Nothing is stored: the room
 // map lives in memory. On path `/cluster` the same pipe pairs a task server and a System instead,
-// with roles `server` and `system`, in rooms and a per-IP pool of its own.
+// with roles `server` and `system`, in rooms and a per-IP pool of its own; on `/federation` it pairs
+// two clusters' task servers, roles `inviter` and `joiner`, likewise apart.
 //
 // Usage: PORT=8080 node server.mjs   (PORT defaults to 8080; tuning and deploying: README.md)
 
@@ -16,11 +17,14 @@ import { WebSocketServer } from 'ws';
 export const MAX_FRAME = 65_535;
 export const IDLE_MS = 24 * 60 * 60 * 1000;
 // The upgrade path picks the namespace before the join is read: `/cluster` (query ignored) holds
-// the task server and a System, every other path the phone and dashboard. Each namespace keeps its
-// own rooms and per-IP pool, so a name in one is not the same room in the other.
+// the task server and a System, `/federation` two clusters' task servers, every other path the
+// phone and dashboard. Each namespace keeps its own rooms and per-IP pool, so a name in one is not
+// the same room in another.
 const CLUSTER_PATH = '/cluster';
+const FEDERATION_PATH = '/federation';
 const PHONE_ROLES = ['dashboard', 'phone'];
 const CLUSTER_ROLES = ['server', 'system'];
+const FEDERATION_ROLES = ['inviter', 'joiner'];
 // The dashboard picks 128 random bits; the relay only matches the name, never checks how random.
 const ROOM_NAME = /^[0-9a-f]{32}$/;
 // Close codes: a replaced socket sees 4000, so a client can tell "another socket took over" from a
@@ -65,8 +69,8 @@ function parseJoin(data, isBinary, roles) {
  * without waiting a day; `log` receives one line per join, leave, replace and drop, and with
  * `logHeaders` one per upgrade naming its forwarding headers and chosen IP. A peer whose
  * unsent bytes pass `maxBuffered` has stopped reading, and is closed rather than buffered for.
- * `maxPerIp` caps the phone namespace's sockets per IP, `maxClusterPerIp` the cluster's; `maxRooms`
- * counts both namespaces' rooms together.
+ * `maxPerIp` caps the phone namespace's sockets per IP, `maxClusterPerIp` the cluster's,
+ * `maxFederationPerIp` the federation's; `maxRooms` counts all three namespaces' rooms together.
  */
 export function createRelay({
   now = Date.now,
@@ -76,6 +80,7 @@ export function createRelay({
   maxBuffered = 1024 * 1024,
   maxPerIp = 16,
   maxClusterPerIp = 8,
+  maxFederationPerIp = 4,
   maxRooms = 10_000,
   trustedHops = 0,
   logHeaders = false,
@@ -93,6 +98,19 @@ export function createRelay({
     maxPerIp: maxClusterPerIp,
     ns: ' ns=cluster',
   };
+  /** @type {Map<string, { inviter?: import('ws').WebSocket, joiner?: import('ws').WebSocket, last: number }>} */
+  const federationRooms = new Map();
+  const federation = {
+    roles: FEDERATION_ROLES,
+    rooms: federationRooms,
+    perIp: new Map(),
+    maxPerIp: maxFederationPerIp,
+    ns: ' ns=federation',
+  };
+  const spaces = new Map([
+    [CLUSTER_PATH, cluster],
+    [FEDERATION_PATH, federation],
+  ]);
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });
 
   const server = http.createServer((_req, res) => {
@@ -102,8 +120,8 @@ export function createRelay({
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {});
     const ip = clientIp(req, trustedHops);
-    // `req.url` is the raw request target, so an unparseable one is simply not `/cluster`.
-    const space = String(req.url ?? '').split('?')[0] === CLUSTER_PATH ? cluster : phone;
+    // `req.url` is the raw request target, so an unparseable one is simply not a named path.
+    const space = spaces.get(String(req.url ?? '').split('?')[0]) ?? phone;
     if (logHeaders) {
       const seen = FORWARDING_HEADERS.map(
         (name) => `${name}=${JSON.stringify(req.headers[name] ?? null)}`,
@@ -135,7 +153,10 @@ export function createRelay({
       clearTimeout(timer);
       const join = parseJoin(data, isBinary, space.roles);
       if (!join) ws.close(BAD_JOIN, 'bad join');
-      else if (!space.rooms.has(join.room) && rooms.size + clusterRooms.size >= maxRooms)
+      else if (
+        !space.rooms.has(join.room) &&
+        rooms.size + clusterRooms.size + federationRooms.size >= maxRooms
+      )
         ws.close(FULL, 'relay full');
       else attach(ws, space, join.room, join.role);
     });
@@ -177,9 +198,9 @@ export function createRelay({
     });
   }
 
-  /** Closes every socket of each room, in either namespace, idle past `IDLE_MS`; forgets the room. */
+  /** Closes every socket of each room, in any namespace, idle past `IDLE_MS`; forgets the room. */
   function sweep() {
-    for (const { rooms: held, roles, ns } of [phone, cluster]) {
+    for (const { rooms: held, roles, ns } of [phone, cluster, federation]) {
       for (const [name, room] of held) {
         if (now() - room.last <= IDLE_MS) continue;
         held.delete(name);
@@ -197,7 +218,7 @@ export function createRelay({
     return new Promise((resolve) => server.close(() => resolve()));
   }
 
-  return { server, rooms, clusterRooms, sweep, close };
+  return { server, rooms, clusterRooms, federationRooms, sweep, close };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
@@ -206,6 +227,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   const settings = {
     maxPerIp: tuned('RELAY_MAX_PER_IP'),
     maxClusterPerIp: tuned('RELAY_MAX_CLUSTER_PER_IP'),
+    maxFederationPerIp: tuned('RELAY_MAX_FEDERATION_PER_IP'),
     maxRooms: tuned('RELAY_MAX_ROOMS'),
     maxBuffered: tuned('RELAY_MAX_BUFFERED'),
     trustedHops: tuned('RELAY_TRUSTED_HOPS'),
