@@ -309,6 +309,29 @@ describe('cluster namespace (T-9009)', () => {
     await expect(connect(`${origin}/cluster`)).rejects.toThrow(/429/);
   });
 
+  it('treats /cluster/ with a trailing slash as the phone namespace (T-9009)', async () => {
+    const origin = await start();
+    const phone = await connect(`${origin}/cluster/`);
+    phone.send(JSON.stringify({ type: 'join', room: ROOM, role: 'phone' }));
+    await until(() => relay.rooms.get(ROOM)?.phone !== undefined);
+    expect(relay.rooms.get(ROOM)?.phone).toBeDefined();
+    const system = await connect(`${origin}/cluster/`);
+    const shut = closed(system);
+    system.send(JSON.stringify({ type: 'join', room: ROOM, role: 'system' }));
+    expect(await shut).toBe(1008);
+    expect(relay.clusterRooms.size).toBe(0);
+  });
+
+  it('frees a cluster per-IP slot when its socket closes (T-9009)', async () => {
+    const origin = await start({ maxClusterPerIp: 1 });
+    const server = await clusterJoin(origin, 'server');
+    await expect(connect(`${origin}/cluster`)).rejects.toThrow(/429/);
+    server.close();
+    await until(() => !relay.clusterRooms.get(ROOM)?.server);
+    await clusterJoin(origin, 'server');
+    expect(relay.clusterRooms.get(ROOM)?.server).toBeDefined();
+  });
+
   it('keeps a same-name room in each namespace apart, and sweeps both (T-9009)', async () => {
     let clock = 1_000_000;
     const origin = await start({ now: () => clock });
