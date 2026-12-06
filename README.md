@@ -20,11 +20,27 @@ described below.
   break the sealed stream, whose nonces count every frame; a closed socket reconnects and the phone
   starts a new handshake.
 
+### Cluster namespace
+
+The same pipe also pairs a Constellation task server with one remote System. Connect to
+`wss://<host>/cluster` (any query is ignored) and send the same join with `"role":"server"` or
+`"role":"system"`. The path picks the namespace before the join is read:
+
+| Namespace | Upgrade path            | Roles                | Per-IP cap                     |
+| --------- | ----------------------- | -------------------- | ------------------------------ |
+| phone     | anything but `/cluster` | `dashboard`, `phone` | `RELAY_MAX_PER_IP` (16)        |
+| cluster   | `/cluster`              | `server`, `system`   | `RELAY_MAX_CLUSTER_PER_IP` (8) |
+
+Each namespace keeps its own rooms and per-IP count, so the same room name in both is two rooms,
+and a role joined on the other namespace's path closes `1008`. The room cap counts both together.
+Every rule above and below applies to both; cluster log lines end ` ns=cluster`.
+
 Refused:
 
 | What                                    | How                                |
 | --------------------------------------- | ---------------------------------- |
 | First frame not a valid join, or binary | close `1008`                       |
+| A role from the other namespace         | close `1008`                       |
 | No join within 10 seconds               | close `1008`                       |
 | A frame over 65,535 bytes               | close `1009`                       |
 | A new room past the room cap            | close `1013`                       |
@@ -40,14 +56,15 @@ restarting the relay forgets every room, and both ends simply reconnect.
 
 ## Tuning
 
-| Variable             | Default   | Meaning                                                  |
-| -------------------- | --------- | -------------------------------------------------------- |
-| `PORT`               | `8080`    | Port to listen on                                        |
-| `RELAY_MAX_PER_IP`   | `16`      | Open sockets per client IP                               |
-| `RELAY_MAX_ROOMS`    | `10000`   | Rooms held at once                                       |
-| `RELAY_MAX_BUFFERED` | `1048576` | Unsent bytes to one peer before it is closed             |
-| `RELAY_TRUSTED_HOPS` | `0`       | Proxies in front that append `X-Forwarded-For`           |
-| `RELAY_LOG_HEADERS`  | unset     | `1` logs each upgrade's forwarding headers and chosen IP |
+| Variable                   | Default   | Meaning                                                  |
+| -------------------------- | --------- | -------------------------------------------------------- |
+| `PORT`                     | `8080`    | Port to listen on                                        |
+| `RELAY_MAX_PER_IP`         | `16`      | Open phone-path sockets per client IP                    |
+| `RELAY_MAX_CLUSTER_PER_IP` | `8`       | Open `/cluster` sockets per client IP                    |
+| `RELAY_MAX_ROOMS`          | `10000`   | Rooms held at once, both namespaces                      |
+| `RELAY_MAX_BUFFERED`       | `1048576` | Unsent bytes to one peer before it is closed             |
+| `RELAY_TRUSTED_HOPS`       | `0`       | Proxies in front that append `X-Forwarded-For`           |
+| `RELAY_LOG_HEADERS`        | unset     | `1` logs each upgrade's forwarding headers and chosen IP |
 
 A client writes whatever `X-Forwarded-For` it likes, so only the entries trusted proxies append, at
 the right of the list, count. With `RELAY_TRUSTED_HOPS=0` the header is ignored and the client IP
@@ -75,12 +92,12 @@ The tests run real sockets against the relay on an ephemeral port on `127.0.0.1`
 
 Create a **Web Service** from this repository:
 
-| Setting        | Value             |
-| -------------- | ----------------- |
-| Runtime        | Node              |
-| Build Command  | `npm install`     |
-| Start Command  | `node server.mjs` |
-| Health Check   | `/`               |
+| Setting       | Value             |
+| ------------- | ----------------- |
+| Runtime       | Node              |
+| Build Command | `npm install`     |
+| Start Command | `node server.mjs` |
+| Health Check  | `/`               |
 
 **Measured on Render, 2026-12-03: `RELAY_TRUSTED_HOPS=1`.** Render's edge (Cloudflare) replaces
 `X-Forwarded-For` with the one client IP rather than appending to it: a plain upgrade and one
