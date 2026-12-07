@@ -376,11 +376,10 @@ test a header on the WebSocket upgrade before relying on it.
   replica on another machine would keep the hostname reachable [S15], but rooms live in one process,
   so a second relay would split rooms: do not run two relays.
 - **900 s idle timeout.** Cloudflare closes a proxied connection with no data for 900 seconds on every
-  plan [S12]. **cn-relay sends no WebSocket pings**: its only timer is the 24 h room sweep
-  (`IDLE_MS`, `server.mjs:18`). So every client must send a frame, or the relay must ping, at least
-  every 15 minutes. Render's edge is Cloudflare too (README.md:115), so this limit already applies
-  there; confirm with the clients' owners that each sends a heartbeat under 15 min. If not, schedule
-  later code task 2 (server ping) or 5 (client heartbeat) before cutover.
+  plan [S12]. Since T-9125 the relay pings every socket each 60 s (`PING_MS`, `RELAY_PING_MS`), so
+  a quiet client stays inside the limit with no heartbeat of its own; Constellation's own legs also
+  ping each 30 s (`src/server/relay/dial.ts` `KEEPALIVE_MS`). Render's edge is Cloudflare too
+  (README.md:115), so the same limit applies there.
 
 Check the reboot (do it once, in a quiet moment; it drops the SSH session):
 
@@ -432,7 +431,7 @@ no data needs saving.
 | # | Change                                                                | Where                 |
 | - | --------------------------------------------------------------------- | --------------------- |
 | 1 | Done (T-9124): bind host from `RELAY_HOST` (unset = all interfaces)   | server.mjs main block |
-| 2 | Server-side WebSocket ping every 60 s                                 | server.mjs:221        |
+| 2 | Done (T-9125): server-side WebSocket ping every 60 s                  | server.mjs `PING_MS`  |
 | 3 | Optional `RELAY_CLIENT_IP_HEADER=cf-connecting-ip` setting            | server.mjs:43         |
 | 4 | Clients send `CF-Access-Client-*` headers (only if Access is adopted) | Constellation clients |
 | 5 | Client heartbeat under 15 min (only if 2 is not done)                 | Constellation clients |

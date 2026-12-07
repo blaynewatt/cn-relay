@@ -16,6 +16,9 @@ import { WebSocketServer } from 'ws';
 
 export const MAX_FRAME = 65_535;
 export const IDLE_MS = 24 * 60 * 60 * 1000;
+// A WebSocket ping to every socket this often keeps a proxy's idle cut from closing a quiet one
+// (Cloudflare closes proxied sockets idle for 900 s, T-9125); clients' `ws`/OkHttp answer it.
+export const PING_MS = 60_000;
 // The upgrade path picks the namespace before the join is read: `/cluster` (query ignored) holds
 // the task server and a System, `/federation` two clusters' task servers, every other path the
 // phone and dashboard. Each namespace keeps its own rooms and per-IP pool, so a name in one is not
@@ -84,6 +87,7 @@ export function createRelay({
   maxRooms = 10_000,
   trustedHops = 0,
   logHeaders = false,
+  pingMs = PING_MS,
 } = {}) {
   /** @type {Map<string, { dashboard?: import('ws').WebSocket, phone?: import('ws').WebSocket, last: number }>} */
   const rooms = new Map();
@@ -211,9 +215,15 @@ export function createRelay({
   }
   const timer = setInterval(sweep, sweepMs);
   timer.unref();
+  // Pings are control frames: they leave rooms' `last` alone, so the idle sweep still ages rooms.
+  const pinger = setInterval(() => {
+    for (const ws of wss.clients) if (ws.readyState === ws.OPEN) ws.ping();
+  }, pingMs);
+  pinger.unref();
 
   function close() {
     clearInterval(timer);
+    clearInterval(pinger);
     for (const ws of wss.clients) ws.terminate();
     return new Promise((resolve) => server.close(() => resolve()));
   }
@@ -232,6 +242,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     maxBuffered: tuned('RELAY_MAX_BUFFERED'),
     trustedHops: tuned('RELAY_TRUSTED_HOPS'),
     logHeaders: tuned('RELAY_LOG_HEADERS') === 1,
+    pingMs: tuned('RELAY_PING_MS'),
   };
   // Names the settings it read, so a missing or misspelt variable shows at start-up.
   const shown = Object.entries(settings)

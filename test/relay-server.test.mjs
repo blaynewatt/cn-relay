@@ -7,7 +7,7 @@
 import net from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { createRelay, MAX_FRAME, IDLE_MS } from '../server.mjs';
+import { createRelay, MAX_FRAME, IDLE_MS, PING_MS } from '../server.mjs';
 
 const ROOM = '3f9c0d2a7b1e4c6f8a0b2d4e6f8a1c3e';
 const OTHER = '0123456789abcdef0123456789abcdef';
@@ -358,5 +358,24 @@ describe('cluster namespace (T-9009)', () => {
     relay.sweep();
     expect(relay.rooms.size + relay.clusterRooms.size).toBe(0);
     expect(await shut).toEqual([1001, 1001, 1001, 1001]);
+  });
+});
+
+describe('keepalive ping (T-9125)', () => {
+  it('pings every joined socket each pingMs, and a ping leaves the room idle clock alone', async () => {
+    let clock = 1_000;
+    const origin = await start({ pingMs: 40, now: () => clock, log: () => {} });
+    const dashboard = await join(origin, 'dashboard');
+    const phone = await join(origin, 'phone');
+    const last = relay.rooms.get(ROOM).last;
+    const pinged = (socket) => new Promise((resolve) => socket.once('ping', resolve));
+    await Promise.all([pinged(dashboard), pinged(phone)]);
+    clock += 5_000;
+    await Promise.all([pinged(dashboard), pinged(phone)]);
+    expect(relay.rooms.get(ROOM).last).toBe(last);
+  });
+
+  it('defaults to a ping each 60 s, inside the 900 s proxy idle cut', () => {
+    expect(PING_MS).toBe(60_000);
   });
 });

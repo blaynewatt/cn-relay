@@ -79,6 +79,7 @@ restarting the relay forgets every room, and both ends simply reconnect.
 | `RELAY_MAX_BUFFERED`          | `1048576` | Unsent bytes to one peer before it is closed             |
 | `RELAY_TRUSTED_HOPS`          | `0`       | Proxies in front that append `X-Forwarded-For`           |
 | `RELAY_LOG_HEADERS`           | unset     | `1` logs each upgrade's forwarding headers and chosen IP |
+| `RELAY_PING_MS`               | `60000`   | WebSocket ping to every socket, under proxy idle cuts    |
 
 A client writes whatever `X-Forwarded-For` it likes, so only the entries trusted proxies append, at
 the right of the list, count. With `RELAY_TRUSTED_HOPS=0` the header is ignored and the client IP
