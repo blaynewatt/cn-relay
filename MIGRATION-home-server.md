@@ -16,12 +16,12 @@ fill in; never commit a real tunnel token, key or password to this repository.
 ## 0. Facts the steps rely on
 
 - Port: `PORT`, default `8080` (`server.mjs:225`). Health check: `GET /` answers `200 relay ok` (README.md:62).
-- `server.mjs:241` calls `server.listen(port, ...)` with no host, so it listens on every interface today.
+- `server.mjs` listens on `RELAY_HOST` when set (T-9124), else on every interface.
 - Runtime needs Node 22.18 or later (`package.json` engines). The relay writes nothing to disk and
   forgets every room on restart (README.md:66-67).
 - Env names, all optional: `PORT`, `RELAY_MAX_PER_IP`, `RELAY_MAX_CLUSTER_PER_IP`,
   `RELAY_MAX_FEDERATION_PER_IP`, `RELAY_MAX_ROOMS`, `RELAY_MAX_BUFFERED`, `RELAY_TRUSTED_HOPS`,
-  `RELAY_LOG_HEADERS` (README.md:71-80). There is no host or bind setting.
+  `RELAY_LOG_HEADERS`, `RELAY_HOST` (README.md:71-81).
 - The home server needs only outbound internet. No router port-forward is needed or wanted [S15].
 
 ## 1. Remote access: SSH with a key, never telnet
@@ -223,13 +223,13 @@ directive; do not remove sandbox lines without asking.
 
 ## 4. Bind to 127.0.0.1
 
-Today the relay listens on all interfaces (`server.mjs:241`). The proper fix is a later code task
-(see "Later code tasks", item 1): read a `RELAY_HOST` env and pass it as the second argument of
-`listen`, so the line becomes `listen(port, process.env.RELAY_HOST, () => ...)`. Do not make it as
-part of this migration, and do not make loopback the default: Render needs all interfaces.
+`RELAY_HOST` (T-9124, `server.mjs` main block) names the interface `listen` binds; unset, the relay
+listens on all interfaces, which Render needs, so loopback is not the default. Set
+`RELAY_HOST=127.0.0.1` in `/etc/cn-relay.env`, restart, and expect `ss` to show `127.0.0.1:8080`
+and the start-up line `relay listening on 127.0.0.1:8080`.
 
-Interim mitigation until that lands: the UFW policy of section 2 already drops inbound 8080 from the
-LAN and beyond. Verify it:
+Keep the UFW policy of section 2 as a second layer: it drops inbound 8080 from the LAN and beyond.
+Before setting `RELAY_HOST`, verify it:
 
 ```sh
 sudo ss -ltnp | grep 8080
@@ -237,8 +237,7 @@ sudo ss -ltnp | grep 8080
 
 Expect a listener on `*:8080` (all interfaces, which is the known gap). Then, from another machine on
 the LAN: `curl -m 5 http://<SERVER_LAN_IP>:8080/` must time out. If it answers `relay ok`, UFW is
-not active; stop and fix section 2. After the code task ships, set `RELAY_HOST=127.0.0.1` in
-`/etc/cn-relay.env`, restart, and expect `ss` to show `127.0.0.1:8080`.
+not active; stop and fix section 2. Then set `RELAY_HOST` as above.
 
 Do not rely on Docker's published ports to bypass this; the relay runs under systemd here, not Docker.
 
@@ -432,7 +431,7 @@ no data needs saving.
 
 | # | Change                                                                | Where                 |
 | - | --------------------------------------------------------------------- | --------------------- |
-| 1 | Bind host from `RELAY_HOST` (unset = all interfaces, as now)          | server.mjs:241        |
+| 1 | Done (T-9124): bind host from `RELAY_HOST` (unset = all interfaces)   | server.mjs main block |
 | 2 | Server-side WebSocket ping every 60 s                                 | server.mjs:221        |
 | 3 | Optional `RELAY_CLIENT_IP_HEADER=cf-connecting-ip` setting            | server.mjs:43         |
 | 4 | Clients send `CF-Access-Client-*` headers (only if Access is adopted) | Constellation clients |

@@ -71,6 +71,7 @@ restarting the relay forgets every room, and both ends simply reconnect.
 | Variable                      | Default   | Meaning                                                  |
 | ----------------------------- | --------- | -------------------------------------------------------- |
 | `PORT`                        | `8080`    | Port to listen on                                        |
+| `RELAY_HOST`                  | unset     | Interface to bind, e.g. `127.0.0.1` behind a tunnel      |
 | `RELAY_MAX_PER_IP`            | `16`      | Open phone-path sockets per client IP                    |
 | `RELAY_MAX_CLUSTER_PER_IP`    | `8`       | Open `/cluster` sockets per client IP                    |
 | `RELAY_MAX_FEDERATION_PER_IP` | `4`       | Open `/federation` sockets per client IP                 |

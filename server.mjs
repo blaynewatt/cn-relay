@@ -238,7 +238,9 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     .filter(([, value]) => value !== undefined)
     .map(([key, value]) => `${key}=${value}`)
     .join(' ');
-  createRelay(settings).server.listen(port, () =>
-    console.log(`relay listening on ${port} (${shown})`),
+  // RELAY_HOST binds one interface (127.0.0.1 behind a tunnel); unset listens on every interface.
+  const host = process.env.RELAY_HOST || undefined;
+  createRelay(settings).server.listen(port, host, () =>
+    console.log(`relay listening on ${host ?? '*'}:${port} (${shown})`),
   );
 }
