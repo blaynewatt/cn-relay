@@ -78,6 +78,7 @@ restarting the relay forgets every room, and both ends simply reconnect.
 | `RELAY_MAX_ROOMS`             | `10000`   | Rooms held at once, all three namespaces                 |
 | `RELAY_MAX_BUFFERED`          | `1048576` | Unsent bytes to one peer before it is closed             |
 | `RELAY_TRUSTED_HOPS`          | `0`       | Proxies in front that append `X-Forwarded-For`           |
+| `RELAY_CLIENT_IP_HEADER`      | unset     | Header naming the client IP, e.g. `cf-connecting-ip`     |
 | `RELAY_LOG_HEADERS`           | unset     | `1` logs each upgrade's forwarding headers and chosen IP |
 | `RELAY_PING_MS`               | `60000`   | WebSocket ping to every socket, under proxy idle cuts    |
 
@@ -86,6 +87,12 @@ the right of the list, count. With `RELAY_TRUSTED_HOPS=0` the header is ignored 
 is the socket's address; with `N` it is the entry `N` from the right, the one the outermost trusted
 proxy appended, or the socket's address when the list is shorter. Set it to the number of proxies
 in front of the relay; more than that lets a client pick its own IP and slip the per-IP cap.
+
+Behind a Cloudflare Tunnel every socket comes from `cloudflared`, so set
+`RELAY_CLIENT_IP_HEADER=cf-connecting-ip` (Cloudflare sets it, overwriting a client's) with
+`RELAY_HOST=127.0.0.1`. A named header wins over `RELAY_TRUSTED_HOPS`; when it is missing the
+client IP is the socket's address. Never name a header on a relay a client can reach directly: it
+could then pick its own IP.
 
 ## Run locally
 

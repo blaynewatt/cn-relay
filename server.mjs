@@ -42,8 +42,18 @@ const logTag = (name) => `${name.slice(0, 6)}…`;
 // Behind proxies every socket comes from a proxy, and the client writes whatever X-Forwarded-For it
 // likes; only the entries trusted proxies append, at the right, can be believed. With `trustedHops`
 // N the client is the entry N from the right, the one the outermost trusted proxy appended; with 0,
-// or a list too short, it is the socket's own address.
-function clientIp(req, trustedHops) {
+// or a list too short, it is the socket's own address. Behind a Cloudflare Tunnel every socket
+// comes from cloudflared, which sets `cf-connecting-ip` itself, overwriting a client's: with
+// `clientIpHeader` named, that header alone picks the IP, else the socket's address (never
+// X-Forwarded-For, which a client could then forge). Only safe when the relay is reachable through
+// that proxy alone (RELAY_HOST=127.0.0.1).
+function clientIp(req, trustedHops, clientIpHeader) {
+  if (clientIpHeader) {
+    const named = String(req.headers[clientIpHeader.toLowerCase()] ?? '')
+      .split(',')[0]
+      .trim();
+    return named || req.socket.remoteAddress;
+  }
   const hops = String(req.headers['x-forwarded-for'] ?? '')
     .split(',')
     .map((entry) => entry.trim());
@@ -86,6 +96,7 @@ export function createRelay({
   maxFederationPerIp = 4,
   maxRooms = 10_000,
   trustedHops = 0,
+  clientIpHeader = '',
   logHeaders = false,
   pingMs = PING_MS,
 } = {}) {
@@ -123,7 +134,7 @@ export function createRelay({
 
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {});
-    const ip = clientIp(req, trustedHops);
+    const ip = clientIp(req, trustedHops, clientIpHeader);
     // `req.url` is the raw request target, so an unparseable one is simply not a named path.
     const space = spaces.get(String(req.url ?? '').split('?')[0]) ?? phone;
     if (logHeaders) {
@@ -241,6 +252,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     maxRooms: tuned('RELAY_MAX_ROOMS'),
     maxBuffered: tuned('RELAY_MAX_BUFFERED'),
     trustedHops: tuned('RELAY_TRUSTED_HOPS'),
+    clientIpHeader: process.env.RELAY_CLIENT_IP_HEADER || undefined,
     logHeaders: tuned('RELAY_LOG_HEADERS') === 1,
     pingMs: tuned('RELAY_PING_MS'),
   };

@@ -179,6 +179,21 @@ describe('phone relay', () => {
     await join(origin, 'phone', OTHER, behind('203.0.113.6'));
   });
 
+  it('with clientIpHeader, caps per IP on that header, before trusted hops, else the socket', async () => {
+    const origin = await start({ maxPerIp: 2, trustedHops: 1, clientIpHeader: 'CF-Connecting-IP' });
+    const tunnel = (ip) => ({ 'cf-connecting-ip': ip, 'x-forwarded-for': `10.0.0.${ip.length}` });
+    await join(origin, 'dashboard', ROOM, tunnel('203.0.113.5'));
+    await join(origin, 'phone', ROOM, tunnel('203.0.113.5'));
+    await expect(connect(origin, tunnel('203.0.113.5'))).rejects.toThrow(/429/);
+    await join(origin, 'phone', OTHER, tunnel('203.0.113.6'));
+    await relay.close();
+
+    // Header missing: the socket's address, not X-Forwarded-For, so a hop count cannot be forged in.
+    const bare = await start({ maxPerIp: 1, trustedHops: 1, clientIpHeader: 'cf-connecting-ip' });
+    await join(bare, 'dashboard', ROOM, { 'x-forwarded-for': '203.0.113.7' });
+    await expect(connect(bare, { 'x-forwarded-for': '203.0.113.8' })).rejects.toThrow(/429/);
+  });
+
   it('with logHeaders, logs the forwarding headers and chosen IP, and nothing when off', async () => {
     /** @type {string[]} */
     const lines = [];

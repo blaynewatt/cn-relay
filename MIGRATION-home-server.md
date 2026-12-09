@@ -21,7 +21,9 @@ fill in; never commit a real tunnel token, key or password to this repository.
   forgets every room on restart (README.md:66-67).
 - Env names, all optional: `PORT`, `RELAY_MAX_PER_IP`, `RELAY_MAX_CLUSTER_PER_IP`,
   `RELAY_MAX_FEDERATION_PER_IP`, `RELAY_MAX_ROOMS`, `RELAY_MAX_BUFFERED`, `RELAY_TRUSTED_HOPS`,
-  `RELAY_LOG_HEADERS`, `RELAY_HOST` (README.md:71-81).
+  `RELAY_LOG_HEADERS`, `RELAY_HOST`, `RELAY_CLIENT_IP_HEADER` (README.md:71-82). With
+  `RELAY_HOST=127.0.0.1`, `RELAY_CLIENT_IP_HEADER=cf-connecting-ip` is an alternative to measuring
+  `RELAY_TRUSTED_HOPS` in section 6: it reads the header cloudflared sets and wins over the hop count.
 - The home server needs only outbound internet. No router port-forward is needed or wanted [S15].
 
 ## 1. Remote access: SSH with a key, never telnet
@@ -432,7 +434,7 @@ no data needs saving.
 | - | --------------------------------------------------------------------- | --------------------- |
 | 1 | Done (T-9124): bind host from `RELAY_HOST` (unset = all interfaces)   | server.mjs main block |
 | 2 | Done (T-9125): server-side WebSocket ping every 60 s                  | server.mjs `PING_MS`  |
-| 3 | Optional `RELAY_CLIENT_IP_HEADER=cf-connecting-ip` setting            | server.mjs:43         |
+| 3 | Done (T-9363): optional `RELAY_CLIENT_IP_HEADER=cf-connecting-ip`     | server.mjs `clientIp` |
 | 4 | Clients send `CF-Access-Client-*` headers (only if Access is adopted) | Constellation clients |
 | 5 | Client heartbeat under 15 min (only if 2 is not done)                 | Constellation clients |
 
