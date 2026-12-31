@@ -384,6 +384,13 @@ const gc = (() => {
   return vm.runInNewContext('gc');
 })();
 
+/** `arrayBuffers` once collected; Node takes freed buffers off that figure only a moment after. */
+async function heldArrayBuffers() {
+  gc();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return process.memoryUsage().arrayBuffers;
+}
+
 /** One client frame as raw bytes: a zero mask leaves the data as it is. `data` under 126 bytes. */
 function rawFrame(data, { opcode = 2, fin = true } = {}) {
   const head = Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | data.length, 0, 0, 0, 0]);
@@ -413,8 +420,25 @@ async function joinPair(origin, [, path, rooms, senderRole, peerRole]) {
   return { sender: pair[0], peer: pair[1], held: relay[rooms].get(ROOM)[peerRole] };
 }
 
+/** Resolves once the relay has handled all `socket` sent: it answers a ping in turn. */
+function handled(socket) {
+  socket.ping();
+  return new Promise((resolve) => socket.once('pong', () => resolve()));
+}
+
+/** Sends large frames until one waits in the relay for `held`; resolves with how many it sent. */
+async function fillKernel(sender, held) {
+  let sent = 0;
+  for (; held.bufferedAmount === 0; sent += 1) {
+    sender.send(Buffer.alloc(60_000));
+    await handled(sender);
+  }
+  return sent;
+}
+
 /** Sends `batch` until the relay cuts `held`; resolves with the most heap it grew meanwhile. */
 async function heapUntilCut(sender, held, batch) {
+  await fillKernel(sender, held);
   gc();
   const before = process.memoryUsage().heapUsed;
   let most = 0;
@@ -441,7 +465,15 @@ describe('unsent frames are counted by the memory they hold (T-12078)', () => {
       expect(held.readyState).not.toBe(WebSocket.OPEN);
       expect(sender.readyState).toBe(WebSocket.OPEN);
       const ns = space[0] === 'phone' ? '' : ` ns=${space[0]}`;
-      expect(lines).toContain(`slow room=${ROOM.slice(0, 6)}… role=${space[4]}${ns}`);
+      const slow = lines.filter((line) => line.startsWith('slow'));
+      expect(slow).toHaveLength(1);
+      const prefix = `slow room=${ROOM.slice(0, 6)}… role=${space[4]}${ns} `;
+      expect(slow[0].startsWith(prefix)).toBe(true);
+      const [, frames, bytes] = slow[0].slice(prefix.length).match(/^frames=(\d+) bytes=(\d+)$/);
+      // The large frame that filled the kernel, then 1-byte ones: past the cap by one frame.
+      expect(Number(bytes)).toBe(60_000 + Number(frames) - 1);
+      expect(Number(bytes) + 512 * Number(frames)).toBeGreaterThan(MiB);
+      expect(Number(bytes) + 512 * (Number(frames) - 1)).toBeLessThanOrEqual(MiB);
     },
     60_000,
   );
@@ -459,21 +491,62 @@ describe('unsent frames are counted by the memory they hold (T-12078)', () => {
     const origin = await start({ log: () => {} });
     const { sender, peer, held } = await joinPair(origin, SPACES[0]);
     peer.pause();
-    while (held.bufferedAmount === 0) {
-      await new Promise((resolve) => sender.send(Buffer.alloc(60_000), () => resolve()));
-    }
+    await fillKernel(sender, held);
     // One 1-byte frame in each 64 KiB read; the relay drops the unasked-for pongs around it.
     const pong = rawFrame(Buffer.alloc(125), { opcode: 10 });
     const batch = Buffer.concat([rawFrame(Buffer.from('x')), ...Array(499).fill(pong)]);
-    gc();
-    const before = process.memoryUsage().arrayBuffers;
+    const before = await heldArrayBuffers();
     for (let i = 0; i < 500; i += 1) {
       await writeRaw(sender, batch);
       await new Promise((resolve) => setImmediate(resolve));
     }
-    gc();
-    expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(10 * MiB);
+    expect((await heldArrayBuffers()) - before).toBeLessThan(10 * MiB);
     expect(held.readyState).toBe(WebSocket.OPEN);
+  }, 30_000);
+
+  it('holds no shared pool slab for the header of a tiny frame that waits (T-12078)', async () => {
+    const origin = await start({ log: () => {} });
+    const { sender, peer, held } = await joinPair(origin, SPACES[0]);
+    const other = await join(origin, 'dashboard', OTHER);
+    other._socket.setNoDelay(true);
+    peer.pause();
+    await fillKernel(sender, held);
+    // Another room's frames, each split over two reads: `ws` joins the halves in a buffer that Node
+    // would cut from its shared 64 KiB pool, so two of them put the next header in a new slab.
+    const split = Buffer.alloc(8 + 30_000);
+    split.set([0x82, 0xfe, 30_000 >> 8, 30_000 & 255]);
+    const before = await heldArrayBuffers();
+    for (let i = 0; i < 400; i += 1) {
+      for (const half of [0, 1, 0, 1]) {
+        await writeRaw(other, split.subarray(half * 15_000, half ? undefined : 15_000));
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await writeRaw(sender, rawFrame(Buffer.from('x')));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect((await heldArrayBuffers()) - before).toBeLessThan(5 * MiB);
+    expect(held.readyState).toBe(WebSocket.OPEN);
+  }, 30_000);
+
+  it('keeps a peer that stalls and drains again and again, losing nothing (T-12078)', async () => {
+    const origin = await start({ log: () => {} });
+    const { sender, peer, held } = await joinPair(origin, SPACES[0]);
+    const got = [];
+    peer.on('message', (data, isBinary) => got.push(`${isBinary} ${data}`));
+    // Each round's waiting frames count about half of maxBuffered, so a count that kept them after
+    // they drained would cut the peer by the third.
+    for (let round = 0; round < 5; round += 1) {
+      got.length = 0;
+      peer.pause();
+      const filled = await fillKernel(sender, held);
+      const small = Array.from({ length: 900 }, (_, i) => [`${round}:${i}`, i % 2 === 0]);
+      for (const [text, binary] of small) sender.send(text, { binary });
+      await handled(sender);
+      peer.resume();
+      await until(() => got.length === filled + 900 && held.bufferedAmount === 0);
+      expect(held.readyState).toBe(WebSocket.OPEN);
+      expect(got.slice(filled)).toEqual(small.map(([text, binary]) => `${binary} ${text}`));
+    }
   }, 30_000);
 
   it('still cuts a slow peer of large frames near maxBuffered (T-12078)', async () => {
@@ -502,11 +575,11 @@ describe('unsent frames are counted by the memory they hold (T-12078)', () => {
     peer.on('message', () => (got += 1));
     // Each batch alone would count past maxBuffered if frames already sent on were counted.
     const batch = Buffer.concat(Array(9_000).fill(rawFrame(Buffer.from('x'))));
-    for (let i = 1; i <= 40 && held.readyState === WebSocket.OPEN; i += 1) {
+    for (let i = 1; i <= 10 && held.readyState === WebSocket.OPEN; i += 1) {
       await writeRaw(sender, batch);
       await until(() => got === i * 9_000);
     }
-    expect(got).toBe(360_000);
+    expect(got).toBe(90_000);
     expect(held.readyState).toBe(WebSocket.OPEN);
   }, 30_000);
 

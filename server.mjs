@@ -14,6 +14,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 
+// `ws` puts each frame's 2-4 byte header in a slice of Node's shared 64 KiB buffer pool, so one
+// waiting header would hold a whole slab. Read at every allocation: imports may run first (T-12078).
+Buffer.poolSize = 0;
+
 export const MAX_FRAME = 65_535;
 // The most fragments in one message, and the most socket reads one unfinished frame may span. The
 // clients send each message as one fragment; at these limits a full-size one could still come in
@@ -134,7 +138,7 @@ export function createRelay({
     [CLUSTER_PATH, cluster],
     [FEDERATION_PATH, federation],
   ]);
-  /** @type {WeakMap<import('ws').WebSocket, number>} Each socket's frames not yet sent on, at cost. */
+  /** @type {WeakMap<import('ws').WebSocket, { frames: number, bytes: number }>} Each socket's frames not yet sent on. */
   const unsent = new WeakMap();
   const wss = new WebSocketServer({
     noServer: true,
@@ -201,15 +205,20 @@ export function createRelay({
       data.copy(own);
       data = own;
     }
-    const cost = data.length + FRAME_COST;
+    const { length } = data;
+    const queue = unsent.get(peer);
+    const count = (frames) => {
+      queue.frames += frames;
+      queue.bytes += frames * length;
+    };
     let waiting = false;
     peer.send(data, { binary: isBinary }, () => {
-      if (waiting) unsent.set(peer, unsent.get(peer) - cost);
+      if (waiting) count(-1);
     });
     // A frame the kernel took at once is not held, though its callback runs only after every other
     // frame of the same read: counting it would cut a healthy peer sent thousands of tiny ones.
     waiting = peer.bufferedAmount > 0;
-    if (waiting) unsent.set(peer, (unsent.get(peer) ?? 0) + cost);
+    if (waiting) count(1);
   }
 
   function attach(ws, space, name, role) {
@@ -225,6 +234,7 @@ export function createRelay({
       log(`join room=${tag} role=${role}${ns}`);
     }
     room[role] = ws;
+    unsent.set(ws, { frames: 0, bytes: 0 });
     room.last = now();
     const peerRole = role === roles[0] ? roles[1] : roles[0];
 
@@ -232,8 +242,9 @@ export function createRelay({
       room.last = now();
       const peer = room[peerRole];
       if (!peer || peer.readyState !== peer.OPEN) return;
-      if ((unsent.get(peer) ?? 0) > maxBuffered) {
-        log(`slow room=${tag} role=${peerRole}${ns}`);
+      const { frames, bytes } = unsent.get(peer);
+      if (bytes + frames * FRAME_COST > maxBuffered) {
+        log(`slow room=${tag} role=${peerRole}${ns} frames=${frames} bytes=${bytes}`);
         peer.terminate();
         return;
       }
