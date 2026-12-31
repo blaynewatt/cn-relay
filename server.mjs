@@ -15,6 +15,13 @@ import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 
 export const MAX_FRAME = 65_535;
+// The most fragments in one message, and the most socket reads one unfinished frame may span. The
+// clients send each message as one fragment; at these limits a full-size one could still come in
+// 512-byte fragments, or 64-byte reads. Past either, `ws` closes the sender with 1008.
+export const MAX_FRAGMENTS = 128;
+export const MAX_CHUNKS = 1024;
+// What an unsent frame holds beyond its own bytes: the objects `ws` and Node keep for it (T-12078).
+const FRAME_COST = 512;
 export const IDLE_MS = 24 * 60 * 60 * 1000;
 // A WebSocket ping to every socket this often keeps a proxy's idle cut from closing a quiet one
 // (Cloudflare closes proxied sockets idle for 900 s, T-9125); clients' `ws`/OkHttp answer it.
@@ -81,7 +88,8 @@ function parseJoin(data, isBinary, roles) {
  * The relay's HTTP server, unstarted: the caller listens. `now` and `sweep` let a test age rooms
  * without waiting a day; `log` receives one line per join, leave, replace and drop, and with
  * `logHeaders` one per upgrade naming its forwarding headers and chosen IP. A peer whose
- * unsent bytes pass `maxBuffered` has stopped reading, and is closed rather than buffered for.
+ * unsent frames, each counted as its bytes plus `FRAME_COST`, pass `maxBuffered` has stopped
+ * reading, and is closed rather than buffered for.
  * `maxPerIp` caps the phone namespace's sockets per IP, `maxClusterPerIp` the cluster's,
  * `maxFederationPerIp` the federation's; `maxRooms` counts all three namespaces' rooms together.
  */
@@ -126,7 +134,14 @@ export function createRelay({
     [CLUSTER_PATH, cluster],
     [FEDERATION_PATH, federation],
   ]);
-  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });
+  /** @type {WeakMap<import('ws').WebSocket, number>} Each socket's frames not yet sent on, at cost. */
+  const unsent = new WeakMap();
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_FRAME,
+    maxFragments: MAX_FRAGMENTS,
+    maxBufferedChunks: MAX_CHUNKS,
+  });
 
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain' }).end('relay ok\n');
@@ -178,6 +193,25 @@ export function createRelay({
     ws.once('close', () => clearTimeout(timer));
   }
 
+  /** Sends one frame on, counted in `unsent` until its bytes leave or the socket fails. */
+  function forward(peer, data, isBinary) {
+    // `data` is a view of the whole read it came in, up to 64 KiB; waiting, it would hold all of it.
+    if (peer.bufferedAmount > 0 && data.length * 2 < data.buffer.byteLength) {
+      const own = Buffer.allocUnsafeSlow(data.length);
+      data.copy(own);
+      data = own;
+    }
+    const cost = data.length + FRAME_COST;
+    let waiting = false;
+    peer.send(data, { binary: isBinary }, () => {
+      if (waiting) unsent.set(peer, unsent.get(peer) - cost);
+    });
+    // A frame the kernel took at once is not held, though its callback runs only after every other
+    // frame of the same read: counting it would cut a healthy peer sent thousands of tiny ones.
+    waiting = peer.bufferedAmount > 0;
+    if (waiting) unsent.set(peer, (unsent.get(peer) ?? 0) + cost);
+  }
+
   function attach(ws, space, name, role) {
     const { rooms: held, roles, ns } = space;
     const tag = logTag(name);
@@ -198,12 +232,12 @@ export function createRelay({
       room.last = now();
       const peer = room[peerRole];
       if (!peer || peer.readyState !== peer.OPEN) return;
-      if (peer.bufferedAmount > maxBuffered) {
+      if ((unsent.get(peer) ?? 0) > maxBuffered) {
         log(`slow room=${tag} role=${peerRole}${ns}`);
         peer.terminate();
         return;
       }
-      peer.send(data, { binary: isBinary });
+      forward(peer, data, isBinary);
     });
     ws.on('close', () => {
       if (room[role] !== ws) return;

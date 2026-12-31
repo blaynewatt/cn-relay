@@ -16,7 +16,8 @@ described below.
 - Every later frame goes to the other socket in the room unchanged, text or binary. A frame with no
   peer connected is dropped, not queued.
 - A peer that stops reading is closed, not buffered for: once more than 1 MB waits unsent to it,
-  the next frame for it terminates it (the sender stays connected). Dropping frames instead would
+  each frame counted as its bytes plus 512 for the memory it holds, the next frame for it
+  terminates it (the sender stays connected). Dropping frames instead would
   break the sealed stream, whose nonces count every frame; a closed socket reconnects and the phone
   starts a new handshake.
 
@@ -55,6 +56,8 @@ Refused:
 | A role from another namespace           | close `1008`                       |
 | No join within 10 seconds               | close `1008`                       |
 | A frame over 65,535 bytes               | close `1009`                       |
+| A message in over 128 fragments         | close `1008`                       |
+| One frame spread over 1,024 reads       | close `1008`                       |
 | A new room past the room cap            | close `1013`                       |
 | A socket past the per-IP cap            | HTTP `429` on the upgrade          |
 | A room idle 24 hours (no join or frame) | room dropped, sockets close `1001` |
@@ -76,7 +79,7 @@ restarting the relay forgets every room, and both ends simply reconnect.
 | `RELAY_MAX_CLUSTER_PER_IP`    | `8`       | Open `/cluster` sockets per client IP                    |
 | `RELAY_MAX_FEDERATION_PER_IP` | `4`       | Open `/federation` sockets per client IP                 |
 | `RELAY_MAX_ROOMS`             | `10000`   | Rooms held at once, all three namespaces                 |
-| `RELAY_MAX_BUFFERED`          | `1048576` | Unsent bytes to one peer before it is closed             |
+| `RELAY_MAX_BUFFERED`          | `1048576` | Unsent to one peer, bytes + 512 a frame, before a close  |
 | `RELAY_TRUSTED_HOPS`          | `0`       | Proxies in front that append `X-Forwarded-For`           |
 | `RELAY_CLIENT_IP_HEADER`      | unset     | Header naming the client IP, e.g. `cf-connecting-ip`     |
 | `RELAY_LOG_HEADERS`           | unset     | `1` logs each upgrade's forwarding headers and chosen IP |
