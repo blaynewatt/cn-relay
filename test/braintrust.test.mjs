@@ -9,7 +9,7 @@ import path from 'node:path';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createRelay, IDLE_MS, STALL_MS } from '../server.mjs';
 
@@ -129,6 +129,31 @@ async function fill({ sender, peer, held }, bytes) {
     sender.send(Buffer.alloc(60_000));
     await handled(sender);
   }
+}
+
+/** Makes the relay's socket `held` keep every frame; calling one returned callback lets one go out. */
+function holdFrames(held) {
+  const waiting = [];
+  held.send = (_data, _options, sent) => waiting.push(sent);
+  Object.defineProperty(held, 'bufferedAmount', { value: 1 });
+  return waiting;
+}
+
+/** Runs `server.mjs` with `env` until its start line, or its exit code and stderr, which it returns. */
+function startUp(env) {
+  const server = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
+  const child = spawn(process.execPath, [server], {
+    env: { ...process.env, PORT: '0', RELAY_HOST: '127.0.0.1', ...env },
+  });
+  let errors = '';
+  child.stderr.on('data', (chunk) => (errors += chunk));
+  return new Promise((resolve) => {
+    child.stdout.once('data', (chunk) => {
+      resolve(String(chunk));
+      child.kill();
+    });
+    child.once('close', (code) => resolve(`exit ${code}: ${errors}`));
+  });
 }
 
 describe('braintrust namespace (T-12090)', () => {
@@ -256,7 +281,30 @@ describe('braintrust namespace (T-12090)', () => {
     await until(() => !relay.braintrustRooms.has(roomName(1)));
     await connect(`${origin}/braintrust`);
     await expect(connect(`${origin}/braintrust`)).rejects.toThrow(/429/);
+
+    // So does closing without a join, once the relay has seen it.
+    waiting[1].terminate();
+    let next;
+    for (let i = 0; i < 100 && !next; i += 1) {
+      next = await connect(`${origin}/braintrust`).catch(() => wait(10));
+    }
+    expect(next?.readyState).toBe(WebSocket.OPEN);
   });
+
+  it('holds 1,000 rooms by default, closing a join to one more 1013 (T-12090)', async () => {
+    const origin = await start();
+    // 100 at a time: many more at once overrun the listen backlog, and are refused.
+    for (let from = 0; from < 1_000; from += 100) {
+      await Promise.all(
+        Array.from({ length: 100 }, (_, i) => {
+          const options = { ip: `198.51.100.${(from + i) % 16}` };
+          return join(origin, 'braintrust', 'server', roomName(from + i), options);
+        }),
+      );
+    }
+    expect(relay.braintrustRooms.size).toBe(1_000);
+    expect(await refusedJoin(origin, asJoin('server', roomName(1_000)))).toBe(1013);
+  }, 30_000);
 
   it('caps its rooms apart from maxRooms, closing a new one past it 1013 (T-12090)', async () => {
     const origin = await start({ maxBraintrustRooms: 2, maxRooms: 3 });
@@ -303,6 +351,44 @@ describe('braintrust namespace (T-12090)', () => {
     expect(most.sender.readyState).toBe(WebSocket.OPEN);
     const cuts = lines.filter((line) => !line.startsWith('join') && !line.startsWith('leave'));
     expect(cuts).toEqual([`full room=${roomName(1).slice(0, 6)}… role=client ns=braintrust`]);
+  });
+
+  it('counts 512 bytes a frame in its unsent total, so tiny frames fill it (T-12090)', async () => {
+    const lines = [];
+    const origin = await start({
+      maxBraintrustUnsent: 300 * 1024,
+      log: (line) => lines.push(line),
+    });
+    const pair = await joinPair(origin, 'braintrust');
+    await fill(pair, 0);
+    for (let i = 0; i < 1_000; i += 1) pair.sender.send('x');
+    await handled(pair.sender);
+    expect(pair.held.readyState).not.toBe(WebSocket.OPEN);
+    expect(lines.filter((line) => /^(full|slow)/.test(line))).toEqual([
+      `full room=${ROOM.slice(0, 6)}… role=client ns=braintrust`,
+    ]);
+  });
+
+  it('takes what waited for a closed socket off its unsent total (T-12090)', async () => {
+    const lines = [];
+    const origin = await start({
+      maxBraintrustUnsent: 400 * 1024,
+      log: (line) => lines.push(line),
+    });
+    const gone = await joinPair(origin, 'braintrust', roomName(1));
+    const stays = await joinPair(origin, 'braintrust', roomName(2));
+    holdFrames(gone.held);
+    holdFrames(stays.held);
+    for (let i = 0; i < 3; i += 1) gone.sender.send(Buffer.alloc(60_000));
+    await handled(gone.sender);
+    gone.peer.terminate();
+    await until(() => !relay.braintrustRooms.get(roomName(1)).client);
+
+    // Within the total alone, past it with the closed socket's three.
+    for (let i = 0; i < 5; i += 1) stays.sender.send(Buffer.alloc(60_000));
+    await handled(stays.sender);
+    expect(stays.held.readyState).toBe(WebSocket.OPEN);
+    expect(lines.filter((line) => line.startsWith('full'))).toEqual([]);
   });
 
   it('passes a 4 MiB body, and other namespaces join, with the 64 MiB filled by slow readers (T-12090)', async () => {
@@ -374,6 +460,35 @@ describe('braintrust namespace (T-12090)', () => {
     const cuts = lines.filter((line) => line.startsWith('stall'));
     expect(cuts).toEqual([`stall room=${roomName(1).slice(0, 6)}… role=client ns=braintrust`]);
     expect(STALL_MS).toBe(60_000);
+  });
+
+  it('starts stallMs again at each frame that goes out while others wait (T-12090)', async () => {
+    const origin = await start({ stallMs: 600 });
+    const { sender, held } = await joinPair(origin, 'braintrust');
+    const waiting = holdFrames(held);
+    for (let i = 0; i < 4; i += 1) sender.send('x');
+    await handled(sender);
+    for (let i = 0; i < 3; i += 1) {
+      await wait(400);
+      waiting.shift()();
+    }
+    expect(held.readyState).toBe(WebSocket.OPEN);
+    await until(() => held.readyState !== WebSocket.OPEN, 200);
+    expect(held.readyState).not.toBe(WebSocket.OPEN);
+  });
+
+  it('gives a waiting frame 60 s by default (T-12090)', async () => {
+    const origin = await start();
+    const { sender, held } = await joinPair(origin, 'braintrust');
+    holdFrames(held);
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      sender.send('x');
+      await handled(sender);
+      expect(timers.mock.calls.map(([, ms]) => ms)).toEqual([60_000]);
+    } finally {
+      timers.mockRestore();
+    }
   });
 
   it('terminates a socket with the last ping unanswered at the next, here alone (T-12090)', async () => {
@@ -459,27 +574,30 @@ describe('braintrust namespace (T-12090)', () => {
   });
 
   it('reads its three settings from the environment (T-12090)', async () => {
-    const server = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
-    const child = spawn(process.execPath, [server], {
-      env: {
-        ...process.env,
-        PORT: '0',
-        RELAY_HOST: '127.0.0.1',
-        RELAY_MAX_BRAINTRUST_PER_IP: '65',
-        RELAY_MAX_BRAINTRUST_ROOMS: '1001',
-        RELAY_MAX_BRAINTRUST_BYTES_DAY: '100000000',
-      },
+    const line = await startUp({
+      RELAY_MAX_BRAINTRUST_PER_IP: '65',
+      RELAY_MAX_BRAINTRUST_ROOMS: '1001',
+      RELAY_MAX_BRAINTRUST_BYTES_DAY: '100000000',
     });
-    try {
-      const line = await new Promise((resolve, reject) => {
-        child.stdout.once('data', (chunk) => resolve(String(chunk)));
-        child.once('exit', (code) => reject(new Error(`relay exited ${code}`)));
-      });
-      expect(line).toContain('maxBraintrustPerIp=65');
-      expect(line).toContain('maxBraintrustRooms=1001');
-      expect(line).toContain('maxBraintrustBytesDay=100000000');
-    } finally {
-      child.kill();
-    }
+    expect(line).toContain('maxBraintrustPerIp=65');
+    expect(line).toContain('maxBraintrustRooms=1001');
+    expect(line).toContain('maxBraintrustBytesDay=100000000');
+  });
+
+  it.each(['100MB', '-1', 'Infinity'])(
+    "refuses to start with a day's bytes of %s, naming the setting (T-12090)",
+    async (value) => {
+      const said = await startUp({ RELAY_MAX_BRAINTRUST_BYTES_DAY: value });
+      expect(said).toMatch(/^exit 1: /);
+      expect(said).toContain(
+        `RELAY_MAX_BRAINTRUST_BYTES_DAY must be a number of bytes, 0 or more, not "${value}"`,
+      );
+    },
+  );
+
+  it.each([undefined, ''])("starts with no day's limit when it is %j (T-12090)", async (value) => {
+    const line = await startUp({ RELAY_MAX_BRAINTRUST_BYTES_DAY: value });
+    expect(line).toMatch(/^relay listening/);
+    expect(line).not.toContain('maxBraintrustBytesDay');
   });
 });

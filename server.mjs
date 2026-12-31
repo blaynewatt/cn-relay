@@ -484,6 +484,13 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     logHeaders: tuned('RELAY_LOG_HEADERS') === 1,
     pingMs: tuned('RELAY_PING_MS'),
   };
+  // `NaN` or a negative number would count nothing, on a host that bills bytes.
+  const bytesDay = settings.maxBraintrustBytesDay ?? 0;
+  if (!Number.isFinite(bytesDay) || bytesDay < 0) {
+    throw new Error(
+      `RELAY_MAX_BRAINTRUST_BYTES_DAY must be a number of bytes, 0 or more, not "${process.env.RELAY_MAX_BRAINTRUST_BYTES_DAY}"`,
+    );
+  }
   // Names the settings it read, so a missing or misspelt variable shows at start-up.
   const shown = Object.entries(settings)
     .filter(([, value]) => value !== undefined)
