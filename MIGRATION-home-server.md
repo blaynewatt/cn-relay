@@ -219,7 +219,7 @@ curl -s http://127.0.0.1:8080/
 systemd-analyze security cn-relay | tail -1
 ```
 
-Expect `active`; a log line `relay listening on 8080 (trustedHops=0 logHeaders=...)` (the exact
+Expect `active`; a log line `relay listening on *:8080 (trustedHops=0 logHeaders=...)` (the exact
 `shown` text comes from the end of `server.mjs`); `relay ok`; and an overall exposure score (lower is better; just record it).
 If the unit fails with a syscall or permission error, read `journalctl -u cn-relay` and report which
 directive; do not remove sandbox lines without asking.
@@ -363,8 +363,8 @@ Service tokens (Cloudflare Access) [S19]: a token is sent as `CF-Access-Client-I
 `CF-Access-Client-Secret` request headers. Access mTLS is **not on the Free plan** [S20]. The page does
 not mention WebSocket, and today's clients send neither header, so putting Access in front of the
 hostname would reject every client. **Default: do not enable Access.** The relay's design already
-rests on the unguessable 128-bit room and the end-to-end seal (top of README.md). If Access is wanted
-later, the clients must first send the two headers on the upgrade request (later code task, item 4);
+rests on the unguessable 128-bit room (README.md, "Protocol") and the end-to-end seal (top of
+README.md). If Access is wanted later, the clients must first send the two headers on the upgrade request (later code task, item 4);
 test a header on the WebSocket upgrade before relying on it.
 
 ## 8. Reboot and tunnel-drop behaviour
