@@ -116,8 +116,8 @@ Set `RELAY_MAX_BRAINTRUST_BYTES_DAY` on a host that bills bytes. The count is in
 starts the day again.
 
 A `RELAY_MAX_BRAINTRUST_…` value that is not a number, 0 or more, such as `100MB`, stops the relay
-from starting; empty is the same as unset. `0` means no cap for the day's bytes, but lets nobody join
-`/braintrust` for the other two.
+from starting; empty or only spaces is the same as unset. `0` means no cap for the day's bytes, but lets
+nobody join `/braintrust` for the other two.
 
 A client writes whatever `X-Forwarded-For` it likes, so only the entries trusted proxies append, at
 the right of the list, count. With `RELAY_TRUSTED_HOPS=0` the header is ignored and the client IP

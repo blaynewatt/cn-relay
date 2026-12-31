@@ -469,7 +469,8 @@ export function createRelay({
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const port = Number(process.env.PORT ?? 8080);
-  const tuned = (name) => (process.env[name] ? Number(process.env[name]) : undefined);
+  // `Number` reads a value of only spaces as 0, so blank counts as unset.
+  const tuned = (name) => (process.env[name]?.trim() ? Number(process.env[name]) : undefined);
   // `NaN` would silently mean no limit. The older settings go unchecked, so that no relay already
   // running with a mistyped one stops starting.
   const limit = (name) => {

@@ -604,4 +604,20 @@ describe('braintrust namespace (T-12090)', () => {
     expect(line).toMatch(/^relay listening/);
     expect(line).not.toContain('maxBraintrust');
   });
+
+  it.each([
+    ...LIMITS,
+    'RELAY_MAX_PER_IP',
+    'RELAY_MAX_CLUSTER_PER_IP',
+    'RELAY_MAX_FEDERATION_PER_IP',
+    'RELAY_MAX_ROOMS',
+    'RELAY_MAX_BUFFERED',
+    'RELAY_TRUSTED_HOPS',
+    'RELAY_PING_MS',
+  ])('reads %s of only spaces as unset, not 0 (T-12102)', async (name) => {
+    const [unset, blank] = await Promise.all([startUp({ [name]: '' }), startUp({ [name]: '  ' })]);
+    const settings = (line) => line.slice(line.indexOf('('));
+    expect(unset).toMatch(/^relay listening/);
+    expect(settings(blank)).toBe(settings(unset));
+  });
 });
