@@ -15,10 +15,10 @@ fill in; never commit a real tunnel token, key or password to this repository.
 
 ## 0. Facts the steps rely on
 
-- Port: `PORT`, default `8080` (`server.mjs:225`). Health check: `GET /` answers `200 relay ok` (README.md:62).
+- Port: `PORT`, default `8080` (README.md, "Tuning"). Health check: `GET /` answers `200 relay ok` (README.md, "Refusals").
 - `server.mjs` listens on `RELAY_HOST` when set (T-9124), else on every interface.
 - Runtime needs Node 22.18 or later (`package.json` engines). The relay writes nothing to disk and
-  forgets every room on restart (README.md:66-67).
+  forgets every room on restart (README.md, "Refusals").
 - Env names, all optional: `PORT`, `RELAY_MAX_PER_IP`, `RELAY_MAX_CLUSTER_PER_IP`,
   `RELAY_MAX_FEDERATION_PER_IP`, `RELAY_MAX_ROOMS`, `RELAY_MAX_BRAINTRUST_PER_IP`,
   `RELAY_MAX_BRAINTRUST_ROOMS`, `RELAY_MAX_BRAINTRUST_BYTES_DAY`, `RELAY_MAX_BUFFERED`,
@@ -198,7 +198,7 @@ LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
 SystemCallFilter=@system-service
-# No ReadWritePaths: the relay writes nothing (README.md:66). Add one only if a later version stores state.
+# No ReadWritePaths: the relay writes nothing (README.md, "Refusals"). Add one only if a later version stores state.
 # Do NOT add MemoryDenyWriteExecute=yes: Node is a JIT runtime and it breaks [S17].
 
 [Install]
@@ -220,7 +220,7 @@ systemd-analyze security cn-relay | tail -1
 ```
 
 Expect `active`; a log line `relay listening on 8080 (trustedHops=0 logHeaders=...)` (the exact
-`shown` text comes from `server.mjs:237-240`); `relay ok`; and an overall exposure score (lower is better; just record it).
+`shown` text comes from the end of `server.mjs`); `relay ok`; and an overall exposure score (lower is better; just record it).
 If the unit fails with a syscall or permission error, read `journalctl -u cn-relay` and report which
 directive; do not remove sandbox lines without asking.
 
@@ -295,19 +295,19 @@ connections to at least two data centres [S15]), and `relay ok` from the public 
 
 What each header holds [S13]:
 
-- `CF-Connecting-IP` is the visitor's IP, set by Cloudflare. The relay does not read it today (it
-  reads only `X-Forwarded-For` or the socket address, `server.mjs:43-52`).
+- `CF-Connecting-IP` is the visitor's IP, set by Cloudflare. The relay reads it only when
+  `RELAY_CLIENT_IP_HEADER` names it; else it reads `X-Forwarded-For` or the socket address (`clientIp` in `server.mjs`).
 - `X-Forwarded-For`: Cloudflare sets it to the visitor's IP when the request had none, and **appends**
-  to it when the client already sent one [S13]. Render's edge was measured to replace it (README.md:115-118),
+  to it when the client already sent one [S13]. Render's edge was measured to replace it (README.md, "Deploy to Render"),
   so this differs from Render.
 - The socket address is cloudflared on loopback, never the visitor.
 
 Expected right value: `RELAY_TRUSTED_HOPS=1`. With a forged `X-Forwarded-For: 6.6.6.6` Cloudflare
-produces `6.6.6.6, <real IP>`, and entry 1 from the right is the real IP (`server.mjs:39-48`). This
+produces `6.6.6.6, <real IP>`, and entry 1 from the right is the real IP (`clientIp` in `server.mjs`). This
 is an inference from [S13]; measure it, because a value of 2 or more lets a client choose its IP and slip
-the per-IP caps (README.md:85-86).
+the per-IP caps (README.md, "Tuning").
 
-6.1 Measure (the README.md:121-131 procedure, against the tunnel). `/etc/cn-relay.env` already has
+6.1 Measure (the procedure in README.md, "Deploy to Render", against the tunnel). `/etc/cn-relay.env` already has
 `RELAY_LOG_HEADERS=1` and `RELAY_TRUSTED_HOPS=0`. From any machine with Node:
 
 ```sh
@@ -363,7 +363,7 @@ Service tokens (Cloudflare Access) [S19]: a token is sent as `CF-Access-Client-I
 `CF-Access-Client-Secret` request headers. Access mTLS is **not on the Free plan** [S20]. The page does
 not mention WebSocket, and today's clients send neither header, so putting Access in front of the
 hostname would reject every client. **Default: do not enable Access.** The relay's design already
-rests on the unguessable 128-bit room and the end-to-end seal (README.md:4-5). If Access is wanted
+rests on the unguessable 128-bit room and the end-to-end seal (top of README.md). If Access is wanted
 later, the clients must first send the two headers on the upgrade request (later code task, item 4);
 test a header on the WebSocket upgrade before relying on it.
 
@@ -371,8 +371,8 @@ test a header on the WebSocket upgrade before relying on it.
 
 - **Server reboot.** Both services are `enabled` and the unit has `Restart=always`, so both return
   on boot (the Linux doc does not say this outright [S16]; check it, below). The relay forgets every
-  room (README.md:67) and all sockets close; both ends reconnect on their own and the phone starts a
-  new handshake (README.md:20-21).
+  room (README.md, "Refusals") and all sockets close; both ends reconnect on their own and the phone starts a
+  new handshake (README.md, "Protocol").
 - **Tunnel drop** (home internet, or Cloudflare restarting an edge): live sockets close, and a new
   connect fails until the tunnel is back [S11]. The client-facing error is not confirmed by the
   research (guess: Cloudflare 530 / error 1033). The relay process keeps running. A second cloudflared
@@ -382,7 +382,7 @@ test a header on the WebSocket upgrade before relying on it.
   plan [S12]. Since T-9125 the relay pings every socket each 60 s (`PING_MS`, `RELAY_PING_MS`), so
   a quiet client stays inside the limit with no heartbeat of its own; Constellation's own legs also
   ping each 30 s (`src/server/relay/dial.ts` `KEEPALIVE_MS`). Render's edge is Cloudflare too
-  (README.md:115), so the same limit applies there.
+  (README.md, "Deploy to Render"), so the same limit applies there.
 
 Check the reboot (do it once, in a quiet moment; it drops the SSH session):
 
@@ -414,18 +414,18 @@ CN_RELAY_URL=wss://<HOSTNAME>/
 ```
 
 then restarts that System's dashboard (the variable is read at start: Constellation
-`docs/operations.md:108`; the cluster side is `docs/design-cluster-relay.md:433`). Re-pair the phone if
+`docs/operations.md` §8, "Configuration"; the cluster side is `docs/design-cluster-relay.md` Part 12, step 5). Re-pair the phone if
 it stores the relay URL (not verified here).
 
 9.3 Check. On the home server, `journalctl -u cn-relay -f` shows `join` lines for the dashboard's
-room (the log names only the role and the first six characters of the room, README.md:64-65). The
+room (the log names only the role and the first six characters of the room, README.md, "Refusals"). The
 Constellation phone settings page shows the link up.
 
 9.4 Keep the Render service running, unchanged, for at least 7 days (suggestion). Do not delete it.
 
 **Rollback to Render.** On every System set `CN_RELAY_URL` back to
-`wss://cn-relay.onrender.com/` (`docs/design-cluster-relay.md:231`) and restart the dashboard. Render
-free sleeps when idle, so the first connect waits for it to wake (README.md:133-135). Optionally stop
+`wss://cn-relay.onrender.com/` (`docs/design-cluster-relay.md` Part 6) and restart the dashboard. Render
+free sleeps when idle, so the first connect waits for it to wake (README.md, "Deploy to Render"). Optionally stop
 the home side: `sudo systemctl stop cloudflared cn-relay`. Nothing on the home server holds state, so
 no data needs saving.
 
