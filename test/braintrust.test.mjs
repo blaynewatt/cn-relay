@@ -620,4 +620,9 @@ describe('braintrust namespace (T-12090)', () => {
     expect(unset).toMatch(/^relay listening/);
     expect(settings(blank)).toBe(settings(unset));
   });
+
+  // Where 8080 is taken, the refusal names it, which shows the same.
+  it.each(['', '  '])('listens on 8080 when PORT is %j (T-12108)', async (value) => {
+    expect(await startUp({ PORT: value })).toMatch(/127\.0\.0\.1:8080\b/);
+  });
 });
