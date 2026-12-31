@@ -20,8 +20,9 @@ fill in; never commit a real tunnel token, key or password to this repository.
 - Runtime needs Node 22.18 or later (`package.json` engines). The relay writes nothing to disk and
   forgets every room on restart (README.md:66-67).
 - Env names, all optional: `PORT`, `RELAY_MAX_PER_IP`, `RELAY_MAX_CLUSTER_PER_IP`,
-  `RELAY_MAX_FEDERATION_PER_IP`, `RELAY_MAX_ROOMS`, `RELAY_MAX_BUFFERED`, `RELAY_TRUSTED_HOPS`,
-  `RELAY_LOG_HEADERS`, `RELAY_HOST`, `RELAY_CLIENT_IP_HEADER` (README.md:71-82). With
+  `RELAY_MAX_FEDERATION_PER_IP`, `RELAY_MAX_ROOMS`, `RELAY_MAX_BRAINTRUST_PER_IP`,
+  `RELAY_MAX_BRAINTRUST_ROOMS`, `RELAY_MAX_BRAINTRUST_BYTES_DAY`, `RELAY_MAX_BUFFERED`,
+  `RELAY_TRUSTED_HOPS`, `RELAY_LOG_HEADERS`, `RELAY_HOST`, `RELAY_CLIENT_IP_HEADER` (README.md, "Tuning"). With
   `RELAY_HOST=127.0.0.1`, `RELAY_CLIENT_IP_HEADER=cf-connecting-ip` is an alternative to measuring
   `RELAY_TRUSTED_HOPS` in section 6: it reads the header cloudflared sets and wins over the hop count.
 - The home server needs only outbound internet. No router port-forward is needed or wanted [S15].

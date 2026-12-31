@@ -27,16 +27,17 @@ The same pipe also pairs a Constellation task server with one remote System. Con
 `wss://<host>/cluster` (any query is ignored) and send the same join with `"role":"server"` or
 `"role":"system"`. The path picks the namespace before the join is read:
 
-| Namespace  | Upgrade path                              | Roles                | Per-IP cap                        |
-| ---------- | ----------------------------------------- | -------------------- | --------------------------------- |
-| phone      | anything but `/cluster` and `/federation` | `dashboard`, `phone` | `RELAY_MAX_PER_IP` (16)           |
-| cluster    | `/cluster`                                | `server`, `system`   | `RELAY_MAX_CLUSTER_PER_IP` (8)    |
-| federation | `/federation`                             | `inviter`, `joiner`  | `RELAY_MAX_FEDERATION_PER_IP` (4) |
+| Namespace  | Upgrade path   | Roles                | Per-IP cap                                |
+| ---------- | -------------- | -------------------- | ----------------------------------------- |
+| phone      | any other path | `dashboard`, `phone` | `RELAY_MAX_PER_IP` (16)                   |
+| cluster    | `/cluster`     | `server`, `system`   | `RELAY_MAX_CLUSTER_PER_IP` (8)            |
+| federation | `/federation`  | `inviter`, `joiner`  | `RELAY_MAX_FEDERATION_PER_IP` (4)         |
+| braintrust | `/braintrust`  | `server`, `client`   | `RELAY_MAX_BRAINTRUST_PER_IP` (64 a role) |
 
 Each namespace keeps its own rooms and per-IP count, so the same room name in each is a separate
-room, and a role joined on another namespace's path closes `1008`. The room cap counts all three
-together. Every rule above and below applies to each; cluster log lines end ` ns=cluster`,
-federation ones ` ns=federation`.
+room, and a role joined on another namespace's path closes `1008`. `RELAY_MAX_ROOMS` counts the
+phone, cluster and federation rooms together; braintrust has a room cap of its own. Every rule above
+and below applies to each; log lines of all but the phone's end with the namespace, ` ns=cluster`.
 
 ### Federation namespace
 
@@ -48,7 +49,30 @@ two ends' frames as opaque bytes like any other room: pairing, keys and the cont
 checked end to end by the task servers, never here, so a socket that knows the room reaches the
 other end but cannot pass its handshake.
 
-Refused:
+### Brain Trust namespace
+
+The same pipe also links a Brain Trust server and its devices, one room per device. Connect to
+`wss://<host>/braintrust` (any query is ignored) and send the same join with `"role":"server"` or
+`"role":"client"`. None of its limits is shared, so filling it refuses only `/braintrust`:
+
+| Limit                                    | Value                                         | Past it                                           |
+| ---------------------------------------- | --------------------------------------------- | ------------------------------------------------- |
+| Sockets not yet joined, per IP           | 16                                            | HTTP `429` on the upgrade                         |
+| Joined sockets, per IP and role          | `RELAY_MAX_BRAINTRUST_PER_IP` (64)            | close `4429`                                      |
+| Rooms                                    | `RELAY_MAX_BRAINTRUST_ROOMS` (1,000)          | a new room closes `1013`                          |
+| Unsent in all rooms, bytes + 512 a frame | 64 MiB                                        | the peer holding the most is cut, until under     |
+| Frames unsent, none going out            | 60 seconds                                    | the peer is cut                                   |
+| Pings left unanswered                    | 1                                             | cut at the next ping                              |
+| Bytes sent on in a UTC day               | `RELAY_MAX_BRAINTRUST_BYTES_DAY` (off)        | every socket and join closes `1013` that day      |
+| The same, from one IP                    | a quarter of `RELAY_MAX_BRAINTRUST_BYTES_DAY` | that IP's sockets and joins close `4429` that day |
+
+A day's bytes are each frame's data and its 2 or 4 byte header, charged to the IP that sent it; TLS
+and TCP are not counted. A cut peer sees its connection drop, with no close code, and is logged as
+`full`, `stall` or `mute`; a day's limit reached is logged as `spent`, without the IP.
+
+### Refusals
+
+In every namespace:
 
 | What                                    | How                                |
 | --------------------------------------- | ---------------------------------- |
@@ -71,19 +95,25 @@ restarting the relay forgets every room, and both ends simply reconnect.
 
 ## Tuning
 
-| Variable                      | Default   | Meaning                                                  |
-| ----------------------------- | --------- | -------------------------------------------------------- |
-| `PORT`                        | `8080`    | Port to listen on                                        |
-| `RELAY_HOST`                  | unset     | Interface to bind, e.g. `127.0.0.1` behind a tunnel      |
-| `RELAY_MAX_PER_IP`            | `16`      | Open phone-path sockets per client IP                    |
-| `RELAY_MAX_CLUSTER_PER_IP`    | `8`       | Open `/cluster` sockets per client IP                    |
-| `RELAY_MAX_FEDERATION_PER_IP` | `4`       | Open `/federation` sockets per client IP                 |
-| `RELAY_MAX_ROOMS`             | `10000`   | Rooms held at once, all three namespaces                 |
-| `RELAY_MAX_BUFFERED`          | `1048576` | Unsent to one peer, bytes + 512 a frame, before a close  |
-| `RELAY_TRUSTED_HOPS`          | `0`       | Proxies in front that append `X-Forwarded-For`           |
-| `RELAY_CLIENT_IP_HEADER`      | unset     | Header naming the client IP, e.g. `cf-connecting-ip`     |
-| `RELAY_LOG_HEADERS`           | unset     | `1` logs each upgrade's forwarding headers and chosen IP |
-| `RELAY_PING_MS`               | `60000`   | WebSocket ping to every socket, under proxy idle cuts    |
+| Variable                         | Default   | Meaning                                                  |
+| -------------------------------- | --------- | -------------------------------------------------------- |
+| `PORT`                           | `8080`    | Port to listen on                                        |
+| `RELAY_HOST`                     | unset     | Interface to bind, e.g. `127.0.0.1` behind a tunnel      |
+| `RELAY_MAX_PER_IP`               | `16`      | Open phone-path sockets per client IP                    |
+| `RELAY_MAX_CLUSTER_PER_IP`       | `8`       | Open `/cluster` sockets per client IP                    |
+| `RELAY_MAX_FEDERATION_PER_IP`    | `4`       | Open `/federation` sockets per client IP                 |
+| `RELAY_MAX_ROOMS`                | `10000`   | Rooms held at once, all but `/braintrust` ones           |
+| `RELAY_MAX_BRAINTRUST_PER_IP`    | `64`      | Joined `/braintrust` sockets per client IP and role      |
+| `RELAY_MAX_BRAINTRUST_ROOMS`     | `1000`    | `/braintrust` rooms held at once                         |
+| `RELAY_MAX_BRAINTRUST_BYTES_DAY` | unset     | Bytes `/braintrust` sends on in a UTC day; unset, no cap |
+| `RELAY_MAX_BUFFERED`             | `1048576` | Unsent to one peer, bytes + 512 a frame, before a close  |
+| `RELAY_TRUSTED_HOPS`             | `0`       | Proxies in front that append `X-Forwarded-For`           |
+| `RELAY_CLIENT_IP_HEADER`         | unset     | Header naming the client IP, e.g. `cf-connecting-ip`     |
+| `RELAY_LOG_HEADERS`              | unset     | `1` logs each upgrade's forwarding headers and chosen IP |
+| `RELAY_PING_MS`                  | `60000`   | WebSocket ping to every socket, under proxy idle cuts    |
+
+Set `RELAY_MAX_BRAINTRUST_BYTES_DAY` on a host that bills bytes. The count is in memory, so a restart
+starts the day again.
 
 A client writes whatever `X-Forwarded-For` it likes, so only the entries trusted proxies append, at
 the right of the list, count. With `RELAY_TRUSTED_HOPS=0` the header is ignored and the client IP

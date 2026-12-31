@@ -5,7 +5,8 @@
 // sealed end to end, so the relay never decrypts, parses or logs them. Nothing is stored: the room
 // map lives in memory. On path `/cluster` the same pipe pairs a task server and a System instead,
 // with roles `server` and `system`, in rooms and a per-IP pool of its own; on `/federation` it pairs
-// two clusters' task servers, roles `inviter` and `joiner`, likewise apart.
+// two clusters' task servers, roles `inviter` and `joiner`, likewise apart; on `/braintrust` a Brain
+// Trust server and one of its devices, roles `server` and `client`, under limits all its own.
 //
 // Usage: PORT=8080 node server.mjs   (PORT defaults to 8080; tuning and deploying: README.md)
 
@@ -30,20 +31,27 @@ export const IDLE_MS = 24 * 60 * 60 * 1000;
 // A WebSocket ping to every socket this often keeps a proxy's idle cut from closing a quiet one
 // (Cloudflare closes proxied sockets idle for 900 s, T-9125); clients' `ws`/OkHttp answer it.
 export const PING_MS = 60_000;
+// A `/braintrust` peer with frames unsent, none of which goes out for this long, is cut.
+export const STALL_MS = 60_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 // The upgrade path picks the namespace before the join is read: `/cluster` (query ignored) holds
-// the task server and a System, `/federation` two clusters' task servers, every other path the
-// phone and dashboard. Each namespace keeps its own rooms and per-IP pool, so a name in one is not
-// the same room in another.
+// the task server and a System, `/federation` two clusters' task servers, `/braintrust` a Brain
+// Trust server and a device, every other path the phone and dashboard. Each namespace keeps its own
+// rooms and per-IP pool, so a name in one is not the same room in another.
 const CLUSTER_PATH = '/cluster';
 const FEDERATION_PATH = '/federation';
+const BRAINTRUST_PATH = '/braintrust';
 const PHONE_ROLES = ['dashboard', 'phone'];
 const CLUSTER_ROLES = ['server', 'system'];
 const FEDERATION_ROLES = ['inviter', 'joiner'];
+const BRAINTRUST_ROLES = ['server', 'client'];
 // The dashboard picks 128 random bits; the relay only matches the name, never checks how random.
 const ROOM_NAME = /^[0-9a-f]{32}$/;
 // Close codes: a replaced socket sees 4000, so a client can tell "another socket took over" from a
-// drop; a bad or missing join sees 1008; a full relay 1013.
+// drop; a bad or missing join sees 1008; a full relay 1013; an address past its own share of
+// `/braintrust` 4429.
 const REPLACED = 4000;
+const OVER_SHARE = 4429;
 const BAD_JOIN = 1008;
 const FULL = 1013;
 
@@ -88,6 +96,139 @@ function parseJoin(data, isBinary, roles) {
   }
 }
 
+/** Counts one more under `key`; returns what takes it off again, once however often it is called. */
+function take(counts, key) {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const left = counts.get(key) - 1;
+    if (left > 0) counts.set(key, left);
+    else counts.delete(key);
+  };
+}
+
+/**
+ * The limits `/braintrust` alone keeps on its joined sockets, so that a stranger filling it costs
+ * no other namespace: `maxPerRole` sockets per address and role, `maxUnsent` waiting in all its
+ * rooms together, `stallMs` without a waiting frame going out, one ping unanswered, and
+ * `maxBytesDay` sent on in a UTC day (0: no limit), a quarter of it from any one address.
+ */
+function createLimits({ now, log, ns, maxPerRole, maxUnsent, stallMs, maxBytesDay }) {
+  /** @type {Map<import('ws').WebSocket, { ip: string, label: string, unsent: number, pinged: boolean, stall?: NodeJS.Timeout }>} */
+  const links = new Map();
+  /** @type {Map<string, number>} Joined sockets not yet closed, by role and address. */
+  const joined = new Map();
+  let unsent = 0;
+  let day = 0;
+  let sentDay = 0;
+  /** @type {Map<string, number>} The day's bytes by the address that sent them. */
+  const sentByIp = new Map();
+
+  const dayOver = () => maxBytesDay > 0 && sentDay > maxBytesDay;
+  const shareOver = (ip) => maxBytesDay > 0 && (sentByIp.get(ip) ?? 0) > maxBytesDay / 4;
+
+  function startDay() {
+    const today = Math.floor(now() / DAY_MS);
+    if (today === day) return;
+    day = today;
+    sentDay = 0;
+    sentByIp.clear();
+  }
+
+  function forget(ws) {
+    const link = links.get(ws);
+    if (!link) return;
+    clearTimeout(link.stall);
+    unsent -= link.unsent;
+    links.delete(ws);
+  }
+
+  function cut(ws, why) {
+    log(`${why} ${links.get(ws).label}`);
+    forget(ws);
+    ws.terminate();
+  }
+
+  function cutLargest() {
+    let [largest] = links.keys();
+    for (const [ws, link] of links) if (link.unsent > links.get(largest).unsent) largest = ws;
+    cut(largest, 'full');
+  }
+
+  return {
+    /** The close code and reason that refuse a join from `ip` as `role`, if any do. */
+    refusal(ip, role) {
+      startDay();
+      if (dayOver()) return [FULL, 'day spent'];
+      if (shareOver(ip)) return [OVER_SHARE, 'day share spent'];
+      if ((joined.get(`${role} ${ip}`) ?? 0) >= maxPerRole) return [OVER_SHARE, 'too many sockets'];
+      return undefined;
+    },
+
+    /** Starts holding a joined socket to the limits; `label` names it in the log. */
+    add(ws, ip, role, label) {
+      const link = { ip, label, unsent: 0, pinged: false, stall: undefined };
+      links.set(ws, link);
+      const release = take(joined, `${role} ${ip}`);
+      ws.on('pong', () => (link.pinged = false));
+      ws.on('close', () => {
+        forget(ws);
+        release();
+      });
+    },
+
+    /** Adds `cost` to what waits for `ws`, or with a negative one takes a frame that went out off. */
+    count(ws, cost) {
+      const link = links.get(ws);
+      if (!link) return;
+      link.unsent += cost;
+      unsent += cost;
+      if (link.unsent === 0) {
+        clearTimeout(link.stall);
+        link.stall = undefined;
+      } else if (cost < 0) link.stall.refresh();
+      else link.stall ??= setTimeout(() => cut(ws, 'stall'), stallMs);
+      while (unsent > maxUnsent) cutLargest();
+    },
+
+    /**
+     * Charges a frame of `length` bytes to `ip`, its 2 or 4 byte header with it so that empty ones
+     * are not free. False when that passes a day's limit: the frame must not be sent on.
+     */
+    spend(ip, length) {
+      if (!maxBytesDay) return true;
+      startDay();
+      if (dayOver() || shareOver(ip)) return false;
+      const bytes = length + (length < 126 ? 2 : 4);
+      sentByIp.set(ip, (sentByIp.get(ip) ?? 0) + bytes);
+      if (shareOver(ip)) {
+        log(`spent day=address${ns}`);
+        for (const [ws, link] of links) if (link.ip === ip) ws.close(OVER_SHARE, 'day share spent');
+        return false;
+      }
+      sentDay += bytes;
+      if (!dayOver()) return true;
+      log(`spent day=all${ns}`);
+      for (const ws of links.keys()) ws.close(FULL, 'day spent');
+      return false;
+    },
+
+    /** Called before each ping: true when `ws` left the last one unanswered, and is now cut. */
+    cutMute(ws) {
+      const link = links.get(ws);
+      if (!link) return false;
+      if (link.pinged) {
+        cut(ws, 'mute');
+        return true;
+      }
+      link.pinged = true;
+      return false;
+    },
+  };
+}
+
 /**
  * The relay's HTTP server, unstarted: the caller listens. `now` and `sweep` let a test age rooms
  * without waiting a day; `log` receives one line per join, leave, replace and drop, and with
@@ -95,7 +236,9 @@ function parseJoin(data, isBinary, roles) {
  * unsent frames, each counted as its bytes plus `FRAME_COST`, pass `maxBuffered` has stopped
  * reading, and is closed rather than buffered for.
  * `maxPerIp` caps the phone namespace's sockets per IP, `maxClusterPerIp` the cluster's,
- * `maxFederationPerIp` the federation's; `maxRooms` counts all three namespaces' rooms together.
+ * `maxFederationPerIp` the federation's; `maxRooms` counts those three namespaces' rooms together.
+ * The `maxBraintrust…` limits and `stallMs` are `/braintrust`'s own (`createLimits`): there the
+ * per-IP cap is `maxBraintrustUnjoined` before the join and `maxBraintrustPerIp` a role after it.
  */
 export function createRelay({
   now = Date.now,
@@ -107,6 +250,12 @@ export function createRelay({
   maxClusterPerIp = 8,
   maxFederationPerIp = 4,
   maxRooms = 10_000,
+  maxBraintrustUnjoined = 16,
+  maxBraintrustPerIp = 64,
+  maxBraintrustRooms = 1_000,
+  maxBraintrustUnsent = 64 * 1024 * 1024,
+  maxBraintrustBytesDay = 0,
+  stallMs = STALL_MS,
   trustedHops = 0,
   clientIpHeader = '',
   logHeaders = false,
@@ -134,10 +283,34 @@ export function createRelay({
     maxPerIp: maxFederationPerIp,
     ns: ' ns=federation',
   };
+  /** @type {Map<string, { server?: import('ws').WebSocket, client?: import('ws').WebSocket, last: number }>} */
+  const braintrustRooms = new Map();
+  // Here `perIp` counts only sockets not yet joined; `limits` counts the joined.
+  const braintrust = {
+    roles: BRAINTRUST_ROLES,
+    rooms: braintrustRooms,
+    perIp: new Map(),
+    maxPerIp: maxBraintrustUnjoined,
+    ns: ' ns=braintrust',
+    limits: createLimits({
+      now,
+      log,
+      ns: ' ns=braintrust',
+      maxPerRole: maxBraintrustPerIp,
+      maxUnsent: maxBraintrustUnsent,
+      stallMs,
+      maxBytesDay: maxBraintrustBytesDay,
+    }),
+  };
   const spaces = new Map([
     [CLUSTER_PATH, cluster],
     [FEDERATION_PATH, federation],
+    [BRAINTRUST_PATH, braintrust],
   ]);
+  const roomsFull = (space) =>
+    space === braintrust
+      ? braintrustRooms.size >= maxBraintrustRooms
+      : rooms.size + clusterRooms.size + federationRooms.size >= maxRooms;
   /** @type {WeakMap<import('ws').WebSocket, { frames: number, bytes: number }>} Each socket's frames not yet sent on. */
   const unsent = new WeakMap();
   const wss = new WebSocketServer({
@@ -165,40 +338,43 @@ export function createRelay({
       );
     }
     const { perIp } = space;
-    const open = perIp.get(ip) ?? 0;
-    if (open >= space.maxPerIp) {
+    if ((perIp.get(ip) ?? 0) >= space.maxPerIp) {
       socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
       return;
     }
-    perIp.set(ip, open + 1);
-    socket.once('close', () => {
-      const left = (perIp.get(ip) ?? 1) - 1;
-      if (left > 0) perIp.set(ip, left);
-      else perIp.delete(ip);
-    });
-    wss.handleUpgrade(req, socket, head, (ws) => awaitJoin(ws, space));
+    const release = take(perIp, ip);
+    socket.once('close', release);
+    wss.handleUpgrade(req, socket, head, (ws) => awaitJoin(ws, space, ip, release));
   });
 
-  function awaitJoin(ws, space) {
+  function awaitJoin(ws, space, ip, release) {
     // An oversize frame makes `ws` close with 1009; the error itself needs no handling here.
     ws.on('error', () => {});
     const timer = setTimeout(() => ws.close(BAD_JOIN, 'no join'), joinMs);
     ws.once('message', (data, isBinary) => {
       clearTimeout(timer);
       const join = parseJoin(data, isBinary, space.roles);
-      if (!join) ws.close(BAD_JOIN, 'bad join');
-      else if (
-        !space.rooms.has(join.room) &&
-        rooms.size + clusterRooms.size + federationRooms.size >= maxRooms
-      )
-        ws.close(FULL, 'relay full');
-      else attach(ws, space, join.room, join.role);
+      if (!join) {
+        ws.close(BAD_JOIN, 'bad join');
+        return;
+      }
+      const { room, role } = join;
+      const refusal = space.limits?.refusal(ip, role);
+      if (refusal) ws.close(...refusal);
+      else if (!space.rooms.has(room) && roomsFull(space)) ws.close(FULL, 'relay full');
+      else {
+        if (space.limits) {
+          release();
+          space.limits.add(ws, ip, role, `room=${logTag(room)} role=${role}${space.ns}`);
+        }
+        attach(ws, space, room, role, ip);
+      }
     });
     ws.once('close', () => clearTimeout(timer));
   }
 
   /** Sends one frame on, counted in `unsent` until its bytes leave or the socket fails. */
-  function forward(peer, data, isBinary) {
+  function forward(peer, data, isBinary, limits) {
     // `data` is a view of the whole read it came in, up to 64 KiB; waiting, it would hold all of it.
     if (peer.bufferedAmount > 0 && data.length * 2 < data.buffer.byteLength) {
       const own = Buffer.allocUnsafeSlow(data.length);
@@ -210,6 +386,7 @@ export function createRelay({
     const count = (frames) => {
       queue.frames += frames;
       queue.bytes += frames * length;
+      limits?.count(peer, frames * (length + FRAME_COST));
     };
     let waiting = false;
     peer.send(data, { binary: isBinary }, () => {
@@ -221,8 +398,8 @@ export function createRelay({
     if (waiting) count(1);
   }
 
-  function attach(ws, space, name, role) {
-    const { rooms: held, roles, ns } = space;
+  function attach(ws, space, name, role, ip) {
+    const { rooms: held, roles, ns, limits } = space;
     const tag = logTag(name);
     const room = held.get(name) ?? { last: now() };
     held.set(name, room);
@@ -248,7 +425,8 @@ export function createRelay({
         peer.terminate();
         return;
       }
-      forward(peer, data, isBinary);
+      if (limits && !limits.spend(ip, data.length)) return;
+      forward(peer, data, isBinary, limits);
     });
     ws.on('close', () => {
       if (room[role] !== ws) return;
@@ -260,7 +438,7 @@ export function createRelay({
 
   /** Closes every socket of each room, in any namespace, idle past `IDLE_MS`; forgets the room. */
   function sweep() {
-    for (const { rooms: held, roles, ns } of [phone, cluster, federation]) {
+    for (const { rooms: held, roles, ns } of [phone, cluster, federation, braintrust]) {
       for (const [name, room] of held) {
         if (now() - room.last <= IDLE_MS) continue;
         held.delete(name);
@@ -273,7 +451,9 @@ export function createRelay({
   timer.unref();
   // Pings are control frames: they leave rooms' `last` alone, so the idle sweep still ages rooms.
   const pinger = setInterval(() => {
-    for (const ws of wss.clients) if (ws.readyState === ws.OPEN) ws.ping();
+    for (const ws of wss.clients) {
+      if (ws.readyState === ws.OPEN && !braintrust.limits.cutMute(ws)) ws.ping();
+    }
   }, pingMs);
   pinger.unref();
 
@@ -284,7 +464,7 @@ export function createRelay({
     return new Promise((resolve) => server.close(() => resolve()));
   }
 
-  return { server, rooms, clusterRooms, federationRooms, sweep, close };
+  return { server, rooms, clusterRooms, federationRooms, braintrustRooms, sweep, close };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
@@ -295,6 +475,9 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     maxClusterPerIp: tuned('RELAY_MAX_CLUSTER_PER_IP'),
     maxFederationPerIp: tuned('RELAY_MAX_FEDERATION_PER_IP'),
     maxRooms: tuned('RELAY_MAX_ROOMS'),
+    maxBraintrustPerIp: tuned('RELAY_MAX_BRAINTRUST_PER_IP'),
+    maxBraintrustRooms: tuned('RELAY_MAX_BRAINTRUST_ROOMS'),
+    maxBraintrustBytesDay: tuned('RELAY_MAX_BRAINTRUST_BYTES_DAY'),
     maxBuffered: tuned('RELAY_MAX_BUFFERED'),
     trustedHops: tuned('RELAY_TRUSTED_HOPS'),
     clientIpHeader: process.env.RELAY_CLIENT_IP_HEADER || undefined,
