@@ -113,8 +113,11 @@ restarting the relay forgets every room, and both ends simply reconnect.
 | `RELAY_PING_MS`                  | `60000`   | WebSocket ping to every socket, under proxy idle cuts    |
 
 Set `RELAY_MAX_BRAINTRUST_BYTES_DAY` on a host that bills bytes. The count is in memory, so a restart
-starts the day again. A value that is not a number, 0 or more, such as `100MB`, stops the relay from
-starting; empty is the same as unset.
+starts the day again.
+
+A `RELAY_MAX_BRAINTRUST_…` value that is not a number, 0 or more, such as `100MB`, stops the relay
+from starting; empty is the same as unset. `0` means no cap for the day's bytes, but lets nobody join
+`/braintrust` for the other two.
 
 A client writes whatever `X-Forwarded-For` it likes, so only the entries trusted proxies append, at
 the right of the list, count. With `RELAY_TRUSTED_HOPS=0` the header is ignored and the client IP

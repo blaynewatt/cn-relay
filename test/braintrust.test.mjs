@@ -584,20 +584,24 @@ describe('braintrust namespace (T-12090)', () => {
     expect(line).toContain('maxBraintrustBytesDay=100000000');
   });
 
-  it.each(['100MB', '-1', 'Infinity'])(
-    "refuses to start with a day's bytes of %s, naming the setting (T-12090)",
-    async (value) => {
-      const said = await startUp({ RELAY_MAX_BRAINTRUST_BYTES_DAY: value });
+  const LIMITS = [
+    'RELAY_MAX_BRAINTRUST_PER_IP',
+    'RELAY_MAX_BRAINTRUST_ROOMS',
+    'RELAY_MAX_BRAINTRUST_BYTES_DAY',
+  ];
+
+  it.each(LIMITS.flatMap((name) => ['100MB', '-1', 'Infinity'].map((value) => [name, value])))(
+    'refuses to start with %s=%s, naming the setting (T-12090)',
+    async (name, value) => {
+      const said = await startUp({ [name]: value });
       expect(said).toMatch(/^exit 1: /);
-      expect(said).toContain(
-        `RELAY_MAX_BRAINTRUST_BYTES_DAY must be a number of bytes, 0 or more, not "${value}"`,
-      );
+      expect(said).toContain(`${name} must be a number, 0 or more, not "${value}"`);
     },
   );
 
-  it.each([undefined, ''])("starts with no day's limit when it is %j (T-12090)", async (value) => {
-    const line = await startUp({ RELAY_MAX_BRAINTRUST_BYTES_DAY: value });
+  it.each([undefined, ''])('starts on the defaults when all are %j (T-12090)', async (value) => {
+    const line = await startUp(Object.fromEntries(LIMITS.map((name) => [name, value])));
     expect(line).toMatch(/^relay listening/);
-    expect(line).not.toContain('maxBraintrustBytesDay');
+    expect(line).not.toContain('maxBraintrust');
   });
 });

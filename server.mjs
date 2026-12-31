@@ -470,27 +470,29 @@ export function createRelay({
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const port = Number(process.env.PORT ?? 8080);
   const tuned = (name) => (process.env[name] ? Number(process.env[name]) : undefined);
+  // `NaN` would silently mean no limit. The older settings go unchecked, so that no relay already
+  // running with a mistyped one stops starting.
+  const limit = (name) => {
+    const value = tuned(name);
+    if (value !== undefined && !(Number.isFinite(value) && value >= 0)) {
+      throw new Error(`${name} must be a number, 0 or more, not "${process.env[name]}"`);
+    }
+    return value;
+  };
   const settings = {
     maxPerIp: tuned('RELAY_MAX_PER_IP'),
     maxClusterPerIp: tuned('RELAY_MAX_CLUSTER_PER_IP'),
     maxFederationPerIp: tuned('RELAY_MAX_FEDERATION_PER_IP'),
     maxRooms: tuned('RELAY_MAX_ROOMS'),
-    maxBraintrustPerIp: tuned('RELAY_MAX_BRAINTRUST_PER_IP'),
-    maxBraintrustRooms: tuned('RELAY_MAX_BRAINTRUST_ROOMS'),
-    maxBraintrustBytesDay: tuned('RELAY_MAX_BRAINTRUST_BYTES_DAY'),
+    maxBraintrustPerIp: limit('RELAY_MAX_BRAINTRUST_PER_IP'),
+    maxBraintrustRooms: limit('RELAY_MAX_BRAINTRUST_ROOMS'),
+    maxBraintrustBytesDay: limit('RELAY_MAX_BRAINTRUST_BYTES_DAY'),
     maxBuffered: tuned('RELAY_MAX_BUFFERED'),
     trustedHops: tuned('RELAY_TRUSTED_HOPS'),
     clientIpHeader: process.env.RELAY_CLIENT_IP_HEADER || undefined,
     logHeaders: tuned('RELAY_LOG_HEADERS') === 1,
     pingMs: tuned('RELAY_PING_MS'),
   };
-  // `NaN` or a negative number would count nothing, on a host that bills bytes.
-  const bytesDay = settings.maxBraintrustBytesDay ?? 0;
-  if (!Number.isFinite(bytesDay) || bytesDay < 0) {
-    throw new Error(
-      `RELAY_MAX_BRAINTRUST_BYTES_DAY must be a number of bytes, 0 or more, not "${process.env.RELAY_MAX_BRAINTRUST_BYTES_DAY}"`,
-    );
-  }
   // Names the settings it read, so a missing or misspelt variable shows at start-up.
   const shown = Object.entries(settings)
     .filter(([, value]) => value !== undefined)
